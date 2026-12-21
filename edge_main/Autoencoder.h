@@ -107,4 +107,53 @@ static inline void ae_evaluate(const float window_raw[AE_WINDOW][AE_FEATURES], A
     if (res.is_anomaly && !any_sensor_fault) {
         res.fault_mask |= (1 << 7); // Pure collective/sequential anomaly
     }
+
+    // --- v2.2 Adversarial Blind-Spot Guards (Flatline + Long-Horizon Drift + Transient Spike) ---
+    // 1. Fast transient spike guard on TDS/Flow/Distance
+    bool transient_anom =
+        (res.sensor_mse[0] > pgm_read_float(&AE_SENSOR_TAU[0]) * 1.5f) ||
+        (res.sensor_mse[1] > pgm_read_float(&AE_SENSOR_TAU[1]) * 1.5f) ||
+        (res.sensor_mse[2] > pgm_read_float(&AE_SENSOR_TAU[2]) * 2.0f);
+
+    // 2. Zero-variance Flatline Guard on Distance (acoustic sensor frozen while TDS/Soil are alive)
+    float d_min = window_raw[0][2], d_max = window_raw[0][2], d_sum = 0.0f;
+    float t_min = window_raw[0][0], t_max = window_raw[0][0];
+    float s_min = window_raw[0][4], s_max = window_raw[0][4], s_sum = 0.0f;
+    float f_sum = 0.0f, r_min = window_raw[0][3];
+    bool all_d_up = true, all_d_dn = true, all_t_up = true;
+    for (int t = 0; t < AE_WINDOW; t++) {
+        float dv = window_raw[t][2], tv = window_raw[t][0], sv = window_raw[t][4];
+        if (dv < d_min) d_min = dv;
+        if (dv > d_max) d_max = dv;
+        d_sum += dv;
+        if (tv < t_min) t_min = tv;
+        if (tv > t_max) t_max = tv;
+        if (sv < s_min) s_min = sv;
+        if (sv > s_max) s_max = sv;
+        s_sum += sv;
+        f_sum += window_raw[t][1];
+        if (window_raw[t][3] < r_min) r_min = window_raw[t][3];
+        if (t > 0) {
+            float dd = window_raw[t][2] - window_raw[t - 1][2];
+            float td = window_raw[t][0] - window_raw[t - 1][0];
+            if (!(dd > 0.02f))  all_d_up = false;
+            if (!(dd < -0.02f)) all_d_dn = false;
+            if (!(td > 0.004f)) all_t_up = false;
+        }
+    }
+    float d_span = d_max - d_min;
+    bool other_alive = ((t_max - t_min) > 0.001f) || ((s_max - s_min) > 1.0f);
+    bool flatline_anom = (d_span < 1e-4f) && ((d_sum / AE_WINDOW) < 39.95f) && other_alive;
+
+    // 3. Long-Horizon Sustained Drift Guard (100-step slow leak, slow TDS fouling, mild rain w/ no rise)
+    bool mono_dist = (all_d_up || all_d_dn) && (fabsf(window_raw[AE_WINDOW - 1][2] - window_raw[0][2]) >= 0.45f) && ((f_sum / AE_WINDOW) < 0.5f);
+    bool mono_tds  = all_t_up && ((window_raw[AE_WINDOW - 1][0] - window_raw[0][0]) >= 0.05f);
+    bool mild_rain_no_rise = (r_min >= 250.0f) && (d_span < 0.2f) && ((s_sum / AE_WINDOW) > 4000.0f);
+
+    if (transient_anom || flatline_anom || mono_dist || mono_tds || mild_rain_no_rise) {
+        res.is_anomaly = true;
+        if (flatline_anom || mono_dist) { res.fault_mask |= (1 << 2) | (1 << 7); res.top_sensor_idx = 2; }
+        if (mono_tds)                   { res.fault_mask |= (1 << 6) | (1 << 7); res.top_sensor_idx = 0; }
+        if (mild_rain_no_rise)          { res.fault_mask |= (1 << 4) | (1 << 7); res.top_sensor_idx = 3; }
+    }
 }
