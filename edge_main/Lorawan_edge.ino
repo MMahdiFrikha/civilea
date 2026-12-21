@@ -5,18 +5,14 @@
 
 #define STATUS_LED 13
 #define PAYLOAD_SIZE 14
+#define FRAME_SYNC_1 0xAA
+#define FRAME_SYNC_2 0x55
+#define FRAME_TIMEOUT_MS 250
 
-// --- ThingPark Credentials ---
-// APPEUI / JoinEUI: Little-Endian (LSB reversed)
-static const u1_t PROGMEM APPEUI[8] = { 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22 };
+// --- ThingPark Credentials (loaded from gitignored secrets.h) ---
+#include "secrets.h"
 void os_getArtEui (u1_t* buf) { memcpy_P(buf, APPEUI, 8); }
-
-// DEVEUI: Little-Endian (LSB reversed)
-static const u1_t PROGMEM DEVEUI[8] = { 0x44, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x44 };
 void os_getDevEui (u1_t* buf) { memcpy_P(buf, DEVEUI, 8); }
-
-// APPKEY: Big-Endian (MSB)
-static const u1_t PROGMEM APPKEY[16] = { 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22 };
 void os_getDevKey (u1_t* buf) { memcpy_P(buf, APPKEY, 16); }
 
 // Pin mapping matching Send_otaa.ino
@@ -90,27 +86,68 @@ void loop() {
     // Keep LMIC scheduler running
     os_runloop_once();
 
-    // Check for incoming data from ESP32
-    if (Serial1.available() >= PAYLOAD_SIZE) {
-        for (int i = 0; i < PAYLOAD_SIZE; i++) {
-            loraPayload[i] = Serial1.read();
+    // Sync-framed UART receiver: [0xAA] [0x55] [14B payload] [1B XOR checksum]
+    while (Serial1.available() > 0) {
+        if (Serial1.read() != FRAME_SYNC_1) {
+            continue;
         }
 
-        // Flush any trailing noise
-        while (Serial1.available()) {
-            Serial1.read();
+        // Wait briefly for second sync byte
+        unsigned long tStart = millis();
+        while (Serial1.available() < 1 && (millis() - tStart < FRAME_TIMEOUT_MS)) {
+            os_runloop_once();
         }
+        if (Serial1.available() < 1 || Serial1.read() != FRAME_SYNC_2) {
+            continue;
+        }
+
+        // Wait for 14 payload bytes + 1 XOR checksum byte (15 bytes total)
+        tStart = millis();
+        while (Serial1.available() < (PAYLOAD_SIZE + 1) && (millis() - tStart < FRAME_TIMEOUT_MS)) {
+            os_runloop_once();
+        }
+
+        if (Serial1.available() < (PAYLOAD_SIZE + 1)) {
+            // Incomplete frame: wipe buffer, flush garbage, do NOT ACK or transmit
+            memset(loraPayload, 0, PAYLOAD_SIZE);
+            while (Serial1.available()) Serial1.read();
+            Serial.println(F("[UART] Timeout waiting for 15B frame — buffer wiped"));
+            break;
+        }
+
+        uint8_t rxBuf[PAYLOAD_SIZE];
+        uint8_t calcChk = 0;
+        for (int i = 0; i < PAYLOAD_SIZE; i++) {
+            rxBuf[i] = Serial1.read();
+            calcChk ^= rxBuf[i];
+        }
+        uint8_t rxChk = Serial1.read();
+
+        if (rxChk != calcChk) {
+            // Checksum mismatch: wipe old packet, flush UART, do NOT ACK or transmit
+            memset(loraPayload, 0, PAYLOAD_SIZE);
+            while (Serial1.available()) Serial1.read();
+            Serial.print(F("[UART] Checksum FAIL (got 0x"));
+            Serial.print(rxChk, HEX);
+            Serial.print(F(", expected 0x"));
+            Serial.print(calcChk, HEX);
+            Serial.println(F(") — packet wiped, NO ACK"));
+            break;
+        }
+
+        // Valid frame: copy to LoRa payload buffer & flush any trailing noise
+        memcpy(loraPayload, rxBuf, PAYLOAD_SIZE);
+        while (Serial1.available()) Serial1.read();
 
         delay(15);
-
-        // Send ACK back to ESP32
         Serial1.print("ACK");
         Serial1.flush();
 
-        Serial.println(F("[UART] 14 bytes received, ACK sent"));
+        Serial.println(F("[UART] Valid 14B frame (0xAA55 + XOR OK), ACK sent"));
         hasNewData = true;
 
-        // Transmit via LoRaWAN (starts OTAA join automatically if not joined)
+        // Transmit exact 14-byte payload over LoRaWAN
         do_send(&sendjob);
+        break;
     }
 }

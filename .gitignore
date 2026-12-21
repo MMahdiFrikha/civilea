@@ -1,0 +1,20 @@
+# CIVILEA Secrets & Environment Files (NEVER commit!)
+.env
+.env.*
+!.env.example
+env/
+**/secrets.h
+!**/secrets.h.example
+*.pem
+*.key
+*.db
+*.log
+
+# Python & Node artifacts
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+node_modules/
+dist/
+.angular/

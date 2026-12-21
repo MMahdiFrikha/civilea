@@ -1,6 +1,8 @@
 from collections import deque
 from datetime import datetime, timezone
 import json
+import os
+import time
 import paho.mqtt.client as mqtt
 import pandas as pd
 import requests
@@ -10,20 +12,30 @@ from kafka import KafkaConsumer
 import decoder
 import storage
 
-# =========================================================================
-# 1. NETWORK & TOPIC CONFIGURATION (Barrage Beni M'Tir Prototype)
-# =========================================================================
-KAFKA_BROKER = "kafka.treetronix.com:9095"
-KAFKA_TOPIC = "AS.Treetronix.v1"
-TARGET_DEVEUI = "4422222222222244"
+# Load local .env file if present (zero external dependency)
+_env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+if os.path.exists(_env_path):
+    with open(_env_path, encoding="utf-8") as _ef:
+        for _line in _ef:
+            _line = _line.strip()
+            if _line and not _line.startswith("#") and "=" in _line:
+                _k, _v = _line.split("=", 1)
+                os.environ.setdefault(_k.strip(), _v.strip())
 
-CLOUD_BROKER = "broker.hivemq.com"
-CLOUD_PORT = 1883
+# =========================================================================
+# 1. NETWORK & TOPIC CONFIGURATION (Loaded from .env / Environment)
+# =========================================================================
+KAFKA_BROKER = os.getenv("KAFKA_BROKER", "kafka.treetronix.com:9095")
+KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "AS.Treetronix.v1")
+TARGET_DEVEUI = os.getenv("TARGET_DEVEUI", "4422222222222244")
+
+CLOUD_BROKER = os.getenv("CLOUD_BROKER", "broker.hivemq.com")
+CLOUD_PORT = int(os.getenv("CLOUD_PORT", "1883"))
 CLOUD_TOPIC_TELEMETRY = "civilea/cloud/telemetry"
 CLOUD_TOPIC_ALERTS = "civilea/cloud/alerts"
 CLOUD_TOPIC_MAINT = "civilea/cloud/maintenance"
 
-RENDER_API_URL = "https://dam-monitor-fg5p.onrender.com/predict"
+RENDER_API_URL = os.getenv("RENDER_API_URL", "https://dam-monitor-fg5p.onrender.com/predict")
 
 # 36-step rolling buffer for 7-feature states (36 * 7 = 252 values)
 telemetry_sequence_buffer = deque(maxlen=36)
@@ -37,6 +49,20 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
         if record is None:
             return
 
+        # Defense-in-depth frame sanity check (blocks misaligned/corrupt payloads)
+        if (
+            record["station_id"] != 0
+            or record["distance_cm"] > 100.0
+            or record["soil_raw"] > 5000
+            or record["rain_raw"] > 5000
+        ):
+            print(
+                f"[FRAME REJECTED] Corrupt/misaligned payload: station={record['station_id']} "
+                f"dist={record['distance_cm']} soil={record['soil_raw']} rain={record['rain_raw']} "
+                f"hex={raw_bytes.hex()}"
+            )
+            return
+
         features = {
             "distance_cm": record["distance_cm"],
             "rain_raw": record["rain_raw"],
@@ -45,8 +71,11 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
             "tds_voltage": record["tds_voltage"],
         }
 
+        t_xgb = time.perf_counter()
         input_df = pd.DataFrame([features])
         prediction = int(model.predict(input_df)[0])
+        xgb_ms = (time.perf_counter() - t_xgb) * 1000.0
+
         alerts = record.get("alerts", {})
         overflow_flag = bool(alerts.get("overflow", False))
         anomaly_flag = bool(alerts.get("ai_anomaly", False))
@@ -57,12 +86,17 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
 
         timestamp = datetime.now(timezone.utc).isoformat()
         print(
-            f"\n[{timestamp}] Node: {station_eui} | Station: {record['station_id']} | "
-            f"Class {prediction} | Overflow={overflow_flag}"
+            f"\n[{timestamp}] Node: {station_eui} | Stn: {record['station_id']} | Class {prediction} | "
+            f"Dist={record['distance_cm']:.1f}cm Flow={record['flow_rate_l_min']:.2f}L/m "
+            f"Rain={record['rain_raw']} Soil={record['soil_raw']} TDS={record['tds_voltage']:.3f}V "
+            f"AI={record['edge_ai_score']:.2f} Ovfl={overflow_flag}"
         )
 
         # Save every packet locally in SQLite (Store-and-Forward)
+        t_db = time.perf_counter()
         storage.save_telemetry(record, prediction)
+        db_ms = (time.perf_counter() - t_db) * 1000.0
+        print(f"[BENCHMARK] Fog XGBoost={xgb_ms:.2f}ms | SQLite={db_ms:.2f}ms")
 
         # Guard Cloud 36-step buffer against Class 3 hardware faults
         if prediction != 3:
@@ -94,11 +128,13 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
                     "ai_anomaly_alert": anomaly_flag,
                 }
                 try:
+                    t_render = time.perf_counter()
                     res = requests.post(RENDER_API_URL, json=render_payload, timeout=60)
+                    render_ms = (time.perf_counter() - t_render) * 1000.0
                     if res.status_code == 200:
-                        print("[RENDER SUCCESS]", res.json())
+                        print(f"[RENDER SUCCESS] ({render_ms:.1f}ms)", res.json())
                     else:
-                        print(f"[RENDER ERROR {res.status_code}]: {res.text}")
+                        print(f"[RENDER ERROR {res.status_code}] ({render_ms:.1f}ms): {res.text}")
                 except requests.exceptions.Timeout:
                     print("[RENDER TIMEOUT] Cold start in progress.")
                 except Exception as req_err:
