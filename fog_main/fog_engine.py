@@ -27,6 +27,7 @@ RENDER_API_URL = "https://dam-monitor-fg5p.onrender.com/predict"
 
 # 36-step rolling buffer for 7-feature states (36 * 7 = 252 values)
 telemetry_sequence_buffer = deque(maxlen=36)
+recent_rain_buffer = deque(maxlen=6)
 
 
 def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
@@ -63,18 +64,21 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
         # Save every packet locally in SQLite (Store-and-Forward)
         storage.save_telemetry(record, prediction)
 
-        # -----------------------------------------------------------------
-        # ROLLING BUFFER & RENDER CLOUD INFERENCE (CLASS 3 FAULTS GUARDED!)
-        # -----------------------------------------------------------------
+        # Guard Cloud 36-step buffer against Class 3 hardware faults
         if prediction != 3:
+            recent_rain_buffer.append(float(record["rain_raw"]))
+            tank_fullness = max(0.0, 40.0 - float(record["distance_cm"]))
+            rain_rolling_sum_6 = sum(recent_rain_buffer)
+            # Exact 7-feature order expected by Cloud MinMaxScaler:
+            # [flow_rate_l_min, distance_cm, rain_raw, soil_raw, tds_voltage, tank_fullness, rain_rolling_sum_6]
             feature_vector_7 = [
+                float(record["flow_rate_l_min"]),
                 float(record["distance_cm"]),
                 float(record["rain_raw"]),
-                float(record["flow_rate_l_min"]),
                 float(record["soil_raw"]),
                 float(record["tds_voltage"]),
-                float(record["edge_ai_score"]),  # Fixed: passes real edge_ai_score at index 5
-                float(prediction),
+                float(tank_fullness),
+                float(rain_rolling_sum_6),
             ]
             telemetry_sequence_buffer.append(feature_vector_7)
             print(f"[BUFFER] Clean reading cached ({len(telemetry_sequence_buffer)}/36)")
@@ -84,7 +88,8 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
                 render_payload = {
                     "sequence": flat_252,
                     "layer2_risk": prediction,
-                    "station_id": str(record.get("station_id", "0")),
+                    "station_id": "0",  # Mapped to Barrage Beni M'Tir Station 0 in dim_station
+                    "edge_ai_score": float(record["edge_ai_score"]),
                     "overflow_alert": overflow_flag,
                     "ai_anomaly_alert": anomaly_flag,
                 }
