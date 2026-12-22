@@ -21,9 +21,9 @@ const int PIN_LORA_WAKE = 18; // Connected to LoRa Pin 12 (Wake-up line)
 // CALIBRATION & NETWORK CONSTANTS
 // ==========================================
 const uint8_t NODE_STATION_ID    = 0;   // Always 0 (single-station setup)
-const float AI_ANOMALY_THRESHOLD = 3.5; 
+const float AI_ANOMALY_THRESHOLD = 7.0; // v2.3 calibrated IF depth threshold (normal median=7.87)
 const float AI_CHANGE_THRESHOLD  = 0.5; // Transmit if score shifts by 0.5 (Delta)
-const float CRITICAL_MIN_DEPTH   = 2.0; // Absolute safety net override
+const float CRITICAL_MIN_DEPTH   = 4.0; // v2.3 critical flood override (extreme flood depth ~3.28)
 
 const unsigned long HEARTBEAT_INTERVAL = 30000UL; // 30 seconds (Normal)
 const unsigned long DANGER_INTERVAL    = 5000UL;  // 5 seconds burst (Danger / Overflow)
