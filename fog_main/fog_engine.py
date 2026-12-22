@@ -4,6 +4,7 @@ import json
 import math
 import os
 import time
+import numpy as np
 import paho.mqtt.client as mqtt
 import pandas as pd
 import requests
@@ -15,6 +16,36 @@ import storage
 
 # Persistent HTTP Keep-Alive session for Render Cloud API (cuts TLS handshake overhead)
 http_session = requests.Session()
+
+CTX_17_ORDER = [
+    "month_sin", "month_cos", "tank_fullness", "rain_rolling_sum_6",
+    "flow_log1p", "soil_rain_mismatch", "dist_flow_ratio",
+    "delta_dist", "delta_soil", "delta_rain", "delta_flow", "delta_tds",
+    "delta_dist_5", "std_dist_6", "min_dist_6", "mean_soil_6", "std_soil_6",
+]
+
+
+class OpenSetNNRuntime:
+    """Pure-NumPy inference runtime for M6 47-dim Multi-Task Open-Set Sequence Neural Network."""
+    def __init__(self, npz_path: str):
+        d = np.load(npz_path)
+        for k in ["W1", "b1", "W2", "b2", "W3", "b3", "Wc", "bc", "Wd1", "bd1", "Wd2", "bd2", "mean_", "scale_"]:
+            setattr(self, k, d[k].astype(np.float32))
+        self.tau_ood = float(d["tau_ood"][0])
+
+    def predict_proba_and_mse(self, x_raw_47: np.ndarray):
+        x = np.clip((x_raw_47 - self.mean_) / self.scale_, -10.0, 10.0).astype(np.float32)
+        a1 = np.maximum(0.0, x @ self.W1 + self.b1)
+        a2 = np.maximum(0.0, a1 @ self.W2 + self.b2)
+        a3 = np.maximum(0.0, a2 @ self.W3 + self.b3)
+        logits = a3 @ self.Wc + self.bc
+        s = logits - np.max(logits, axis=1, keepdims=True)
+        e = np.exp(np.clip(s, -20.0, 20.0))
+        probs = e / np.sum(e, axis=1, keepdims=True)
+        ad1 = np.maximum(0.0, a3 @ self.Wd1 + self.bd1)
+        xhat = ad1 @ self.Wd2 + self.bd2
+        mse = float(np.mean((x - xhat) ** 2))
+        return probs[0], mse
 
 # Load local .env file if present (zero external dependency)
 _env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -44,12 +75,11 @@ RENDER_API_URL = os.getenv("RENDER_API_URL", "https://dam-monitor-fg5p.onrender.
 # 36-step rolling buffer for 7-feature states (36 * 7 = 252 values)
 telemetry_sequence_buffer = deque(maxlen=36)
 recent_rain_buffer = deque(maxlen=6)
-prev_raw_features = None  # Tracks previous packet for v2.5 live velocity deltas (delta_dist/soil/rain/flow/tds)
+recent_raw_6 = deque(maxlen=6)  # 6-step raw window [dist, rain, flow, soil, tds] for M6 47-dim Sequence NN & multi-scale stats
 
 
-def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
-    """Unpack 14B LoRa telemetry, classify via 4-class XGBoost, isolate Class 3 faults, and route to Cloud."""
-    global prev_raw_features
+def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud_client):
+    """Unpack 14B LoRa telemetry, classify via M6 Open-Set Ensemble (XGB+NN), isolate Class 3 faults, and route to Cloud."""
     try:
         record = decoder.decode_lora_payload(raw_bytes)
         if record is None:
@@ -78,37 +108,59 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
             "tds_voltage": float(record["tds_voltage"]),
         }
 
-        # Engineer 12 derived features (7 domain/cyclical + 5 velocity deltas) for v2.5 17-feature Fog XGBoost
+        cur_row_5 = [
+            features["distance_cm"], features["rain_raw"], features["flow_rate_l_min"],
+            features["soil_raw"], features["tds_voltage"],
+        ]
+        recent_raw_6.append(cur_row_5)
+        arr_raw = np.asarray(list(recent_raw_6), dtype=np.float64)
+        if len(arr_raw) < 6:
+            win6 = np.vstack([np.tile(arr_raw[0], (6 - len(arr_raw), 1)), arr_raw])
+        else:
+            win6 = arr_raw
+        prev_row_5 = win6[-2]
+
+        # Engineer 22 Multi-Scale Temporal features + 47-dim Sequence NN vector (100% learned, zero manual guards!)
         now_utc = datetime.now(timezone.utc)
         month = now_utc.month
         is_dist_timeout = abs(features["distance_cm"] - (-1.0)) < 1e-4
         tank_fullness = 0.0 if is_dist_timeout else max(0.0, 40.0 - features["distance_cm"])
-        rain_sum_6_preview = sum(recent_rain_buffer) + features["rain_raw"]
-        if len(recent_rain_buffer) == recent_rain_buffer.maxlen:
-            rain_sum_6_preview -= recent_rain_buffer[0]
+        rain_sum_6 = float(np.sum(np.maximum(0.0, win6[:, 1])))
 
-        prev = prev_raw_features if prev_raw_features is not None else features
         model_features = {
             **features,
             "month_sin": math.sin(2.0 * math.pi * month / 12.0),
             "month_cos": math.cos(2.0 * math.pi * month / 12.0),
             "tank_fullness": tank_fullness,
-            "rain_rolling_sum_6": rain_sum_6_preview,
+            "rain_rolling_sum_6": rain_sum_6,
             "flow_log1p": math.log1p(max(0.0, features["flow_rate_l_min"])),
             "soil_rain_mismatch": ((4050.0 - features["soil_raw"]) / 2550.0) - (features["rain_raw"] / 3000.0),
             "dist_flow_ratio": features["flow_rate_l_min"] / (tank_fullness + 1.0),
-            "delta_dist": features["distance_cm"] - prev["distance_cm"],
-            "delta_soil": features["soil_raw"] - prev["soil_raw"],
-            "delta_rain": features["rain_raw"] - prev["rain_raw"],
-            "delta_flow": features["flow_rate_l_min"] - prev["flow_rate_l_min"],
-            "delta_tds": features["tds_voltage"] - prev["tds_voltage"],
+            "delta_dist": features["distance_cm"] - float(prev_row_5[0]),
+            "delta_soil": features["soil_raw"] - float(prev_row_5[3]),
+            "delta_rain": features["rain_raw"] - float(prev_row_5[1]),
+            "delta_flow": features["flow_rate_l_min"] - float(prev_row_5[2]),
+            "delta_tds": features["tds_voltage"] - float(prev_row_5[4]),
+            "delta_dist_5": features["distance_cm"] - float(win6[0, 0]),
+            "std_dist_6": float(np.std(win6[:, 0])),
+            "min_dist_6": float(np.min(win6[:, 0])),
+            "mean_soil_6": float(np.mean(win6[:, 3])),
+            "std_soil_6": float(np.std(win6[:, 3])),
         }
-        prev_raw_features = features.copy()
 
-        t_xgb = time.perf_counter()
+        w_log = win6.copy()
+        w_log[:, 2] = np.log1p(np.maximum(0.0, w_log[:, 2]))
+        ctx17 = np.array([model_features[k] for k in CTX_17_ORDER], dtype=np.float32)
+        nn_vec_47 = np.concatenate([w_log.flatten().astype(np.float32), ctx17]).reshape(1, 47)
+
+        t_inf = time.perf_counter()
         input_df = pd.DataFrame([model_features])
-        prediction = int(model.predict(input_df)[0])
-        xgb_ms = (time.perf_counter() - t_xgb) * 1000.0
+        p_xgb = model.predict_proba(input_df)[0]
+        p_nn, recon_mse = nn_runtime.predict_proba_and_mse(nn_vec_47)
+        p_ens = 0.55 * p_xgb + 0.45 * p_nn
+        ood_triggered = recon_mse > nn_runtime.tau_ood
+        prediction = 3 if ood_triggered else int(np.argmax(p_ens))
+        inf_ms = (time.perf_counter() - t_inf) * 1000.0
 
         alerts = record.get("alerts", {})
         overflow_flag = bool(alerts.get("overflow", False))
@@ -120,7 +172,8 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
 
         timestamp = now_utc.isoformat()
         print(
-            f"\n[{timestamp}] Node: {station_eui} | Stn: {record['station_id']} | Class {prediction} | "
+            f"\n[{timestamp}] Node: {station_eui} | Stn: {record['station_id']} | Class {prediction}"
+            f"{' (Open-Set OOD)' if ood_triggered else ''} | "
             f"Dist={record['distance_cm']:.1f}cm Flow={record['flow_rate_l_min']:.2f}L/m "
             f"Rain={record['rain_raw']} Soil={record['soil_raw']} TDS={record['tds_voltage']:.3f}V "
             f"AI={record['edge_ai_score']:.2f} Ovfl={overflow_flag}"
@@ -130,7 +183,7 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
         t_db = time.perf_counter()
         storage.save_telemetry(record, prediction)
         db_ms = (time.perf_counter() - t_db) * 1000.0
-        print(f"[BENCHMARK] Fog XGBoost={xgb_ms:.2f}ms | SQLite={db_ms:.2f}ms")
+        print(f"[BENCHMARK] Fog M6(XGB+NN)={inf_ms:.2f}ms (MSE={recon_mse:.3f}/tau={nn_runtime.tau_ood:.3f}) | SQLite={db_ms:.2f}ms")
 
         # Guard Cloud 36-step buffer against Class 3 hardware faults
         if prediction != 3:
@@ -210,10 +263,12 @@ def main():
     print("[SYSTEM] Initializing local SQLite storage...")
     storage.init_db()
 
-    print("[SYSTEM] Loading 4-Class XGBoost Gatekeeper Model (v2.5 17-feature Temporal)...")
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    print("[SYSTEM] Loading Fog v2.6 (M6) Pure Learned Open-Set Ensemble (Multi-Scale XGB + 47-dim Sequence NN)...")
     model = xgb.XGBClassifier()
-    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fog_gatekeeper_xgboost_v2_5.json")
-    model.load_model(model_path)
+    model.load_model(os.path.join(base_dir, "fog_m6_xgboost.json"))
+    nn_runtime = OpenSetNNRuntime(os.path.join(base_dir, "fog_m6_openset_nn.npz"))
+    print(f"[SYSTEM] M6 Open-Set NN loaded (tau_99.8 = {nn_runtime.tau_ood:.4f}).")
 
     cloud_client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -242,7 +297,7 @@ def main():
                 payload_hex = uplink.get("payload_hex", uplink.get("payload", ""))
                 if not payload_hex:
                     continue
-                process_payload(bytes.fromhex(payload_hex), dev_eui, model, cloud_client)
+                process_payload(bytes.fromhex(payload_hex), dev_eui, model, nn_runtime, cloud_client)
             except Exception as msg_err:
                 print(f"[Error] Message parse error: {msg_err}")
     except KeyboardInterrupt:
