@@ -1,6 +1,7 @@
 from collections import deque
 from datetime import datetime, timezone
 import json
+import math
 import os
 import time
 import paho.mqtt.client as mqtt
@@ -11,6 +12,9 @@ from kafka import KafkaConsumer
 
 import decoder
 import storage
+
+# Persistent HTTP Keep-Alive session for Render Cloud API (cuts TLS handshake overhead)
+http_session = requests.Session()
 
 # Load local .env file if present (zero external dependency)
 _env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -64,15 +68,33 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
             return
 
         features = {
-            "distance_cm": record["distance_cm"],
-            "rain_raw": record["rain_raw"],
-            "flow_rate_l_min": record["flow_rate_l_min"],
-            "soil_raw": record["soil_raw"],
-            "tds_voltage": record["tds_voltage"],
+            "distance_cm": float(record["distance_cm"]),
+            "rain_raw": float(record["rain_raw"]),
+            "flow_rate_l_min": float(record["flow_rate_l_min"]),
+            "soil_raw": float(record["soil_raw"]),
+            "tds_voltage": float(record["tds_voltage"]),
+        }
+
+        # Engineer 7 domain & cyclical features for v2.3 12-feature Fog XGBoost
+        now_utc = datetime.now(timezone.utc)
+        month = now_utc.month
+        tank_fullness = max(0.0, 40.0 - features["distance_cm"])
+        rain_sum_6_preview = sum(recent_rain_buffer) + features["rain_raw"]
+        if len(recent_rain_buffer) == recent_rain_buffer.maxlen:
+            rain_sum_6_preview -= recent_rain_buffer[0]
+        model_features = {
+            **features,
+            "month_sin": math.sin(2.0 * math.pi * month / 12.0),
+            "month_cos": math.cos(2.0 * math.pi * month / 12.0),
+            "tank_fullness": tank_fullness,
+            "rain_rolling_sum_6": rain_sum_6_preview,
+            "flow_log1p": math.log1p(max(0.0, features["flow_rate_l_min"])),
+            "soil_rain_mismatch": ((4050.0 - features["soil_raw"]) / 2550.0) - (features["rain_raw"] / 3000.0),
+            "dist_flow_ratio": features["flow_rate_l_min"] / (tank_fullness + 1.0),
         }
 
         t_xgb = time.perf_counter()
-        input_df = pd.DataFrame([features])
+        input_df = pd.DataFrame([model_features])
         prediction = int(model.predict(input_df)[0])
         xgb_ms = (time.perf_counter() - t_xgb) * 1000.0
 
@@ -84,7 +106,7 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
         if overflow_flag and prediction != 3:
             prediction = 2
 
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = now_utc.isoformat()
         print(
             f"\n[{timestamp}] Node: {station_eui} | Stn: {record['station_id']} | Class {prediction} | "
             f"Dist={record['distance_cm']:.1f}cm Flow={record['flow_rate_l_min']:.2f}L/m "
@@ -129,7 +151,7 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
                 }
                 try:
                     t_render = time.perf_counter()
-                    res = requests.post(RENDER_API_URL, json=render_payload, timeout=60)
+                    res = http_session.post(RENDER_API_URL, json=render_payload, timeout=60)
                     render_ms = (time.perf_counter() - t_render) * 1000.0
                     if res.status_code == 200:
                         print(f"[RENDER SUCCESS] ({render_ms:.1f}ms)", res.json())
@@ -176,9 +198,10 @@ def main():
     print("[SYSTEM] Initializing local SQLite storage...")
     storage.init_db()
 
-    print("[SYSTEM] Loading 4-Class XGBoost Gatekeeper Model...")
+    print("[SYSTEM] Loading 4-Class XGBoost Gatekeeper Model (v2.3 12-feature)...")
     model = xgb.XGBClassifier()
-    model.load_model("fog_gatekeeper_xgboost.json")
+    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fog_gatekeeper_xgboost_v2_3.json")
+    model.load_model(model_path)
 
     cloud_client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,

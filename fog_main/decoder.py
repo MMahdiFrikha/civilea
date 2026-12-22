@@ -47,5 +47,11 @@ def decode_lora_payload(raw_payload: Any) -> Optional[Dict[str, Any]]:
         "alerts": {
             "overflow": bool(alert_bitfield & 0x01),
             "ai_anomaly": bool(alert_bitfield & 0x02),
+            "fault_dist": bool(alert_bitfield & 0x04),
+            "fault_flow": bool(alert_bitfield & 0x08),
+            "fault_rain": bool(alert_bitfield & 0x10),
+            "fault_soil": bool(alert_bitfield & 0x20),
+            "fault_tds": bool(alert_bitfield & 0x40),
+            "fault_collective": bool(alert_bitfield & 0x80),
         },
     }
