@@ -38,7 +38,7 @@ bool last_anomaly_state = false;
 struct __attribute__((packed)) LoRaPayload {
     uint8_t  station_id;      
     uint16_t discharge_rate;  
-    uint16_t water_clearance; 
+    int16_t  water_clearance; // Signed int16_t: cleanly encodes -1.0cm (-10) ultrasonic timeout sentinel!
     uint16_t rain_raw;        
     uint16_t soil_raw;        
     uint16_t tds_v;           
@@ -347,7 +347,7 @@ void loop() {
         if (should_transmit) {
             myData.station_id      = NODE_STATION_ID; // Permanently 0
             myData.discharge_rate  = (uint16_t)(flowRate_L_min * 100); 
-            myData.water_clearance = (uint16_t)(distanceCm * 10); 
+            myData.water_clearance = (int16_t)roundf(distanceCm * 10.0f); 
             myData.tds_v           = (uint16_t)(tdsVoltage * 1000); 
             myData.ai_score        = (uint16_t)(ai_score * 100); 
             myData.rain_raw        = rawRain; 

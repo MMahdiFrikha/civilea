@@ -44,18 +44,21 @@ RENDER_API_URL = os.getenv("RENDER_API_URL", "https://dam-monitor-fg5p.onrender.
 # 36-step rolling buffer for 7-feature states (36 * 7 = 252 values)
 telemetry_sequence_buffer = deque(maxlen=36)
 recent_rain_buffer = deque(maxlen=6)
+prev_raw_features = None  # Tracks previous packet for v2.5 live velocity deltas (delta_dist/soil/rain/flow/tds)
 
 
 def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
     """Unpack 14B LoRa telemetry, classify via 4-class XGBoost, isolate Class 3 faults, and route to Cloud."""
+    global prev_raw_features
     try:
         record = decoder.decode_lora_payload(raw_bytes)
         if record is None:
             return
 
-        # Defense-in-depth frame sanity check (blocks misaligned/corrupt payloads)
+        # Defense-in-depth frame sanity check (allows explicit -1.0cm ESP32 ultrasonic timeout sentinel!)
         if (
             record["station_id"] != 0
+            or record["distance_cm"] < -1.5
             or record["distance_cm"] > 100.0
             or record["soil_raw"] > 5000
             or record["rain_raw"] > 5000
@@ -75,13 +78,16 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
             "tds_voltage": float(record["tds_voltage"]),
         }
 
-        # Engineer 7 domain & cyclical features for v2.3 12-feature Fog XGBoost
+        # Engineer 12 derived features (7 domain/cyclical + 5 velocity deltas) for v2.5 17-feature Fog XGBoost
         now_utc = datetime.now(timezone.utc)
         month = now_utc.month
-        tank_fullness = max(0.0, 40.0 - features["distance_cm"])
+        is_dist_timeout = abs(features["distance_cm"] - (-1.0)) < 1e-4
+        tank_fullness = 0.0 if is_dist_timeout else max(0.0, 40.0 - features["distance_cm"])
         rain_sum_6_preview = sum(recent_rain_buffer) + features["rain_raw"]
         if len(recent_rain_buffer) == recent_rain_buffer.maxlen:
             rain_sum_6_preview -= recent_rain_buffer[0]
+
+        prev = prev_raw_features if prev_raw_features is not None else features
         model_features = {
             **features,
             "month_sin": math.sin(2.0 * math.pi * month / 12.0),
@@ -91,7 +97,13 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, cloud_client):
             "flow_log1p": math.log1p(max(0.0, features["flow_rate_l_min"])),
             "soil_rain_mismatch": ((4050.0 - features["soil_raw"]) / 2550.0) - (features["rain_raw"] / 3000.0),
             "dist_flow_ratio": features["flow_rate_l_min"] / (tank_fullness + 1.0),
+            "delta_dist": features["distance_cm"] - prev["distance_cm"],
+            "delta_soil": features["soil_raw"] - prev["soil_raw"],
+            "delta_rain": features["rain_raw"] - prev["rain_raw"],
+            "delta_flow": features["flow_rate_l_min"] - prev["flow_rate_l_min"],
+            "delta_tds": features["tds_voltage"] - prev["tds_voltage"],
         }
+        prev_raw_features = features.copy()
 
         t_xgb = time.perf_counter()
         input_df = pd.DataFrame([model_features])
@@ -198,9 +210,9 @@ def main():
     print("[SYSTEM] Initializing local SQLite storage...")
     storage.init_db()
 
-    print("[SYSTEM] Loading 4-Class XGBoost Gatekeeper Model (v2.3 12-feature)...")
+    print("[SYSTEM] Loading 4-Class XGBoost Gatekeeper Model (v2.5 17-feature Temporal)...")
     model = xgb.XGBClassifier()
-    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fog_gatekeeper_xgboost_v2_3.json")
+    model_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fog_gatekeeper_xgboost_v2_5.json")
     model.load_model(model_path)
 
     cloud_client = mqtt.Client(

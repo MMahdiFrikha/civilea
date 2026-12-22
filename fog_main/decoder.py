@@ -2,8 +2,8 @@ import struct
 import base64
 from typing import Any, Dict, Optional
 
-# C++ Struct: uint8_t, uint16_t x 6, uint8_t (Total 14 bytes)
-PAYLOAD_FORMAT = "<BHHHHHHB"
+# C++ Struct: uint8_t, uint16_t, int16_t (water_clearance, allows -1.0cm timeout), uint16_t x 4, uint8_t (Total 14 bytes)
+PAYLOAD_FORMAT = "<BHhHHHHB"
 EXPECTED_SIZE = struct.calcsize(PAYLOAD_FORMAT)  # 14 bytes
 
 def decode_lora_payload(raw_payload: Any) -> Optional[Dict[str, Any]]:
