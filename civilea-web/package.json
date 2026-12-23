@@ -1,0 +1,36 @@
+{
+  "name": "civilea-web",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "ng serve",
+    "api": "json-server db.json --host 127.0.0.1 --port 3000",
+    "build": "ng build",
+    "dev": "node scripts/dev.mjs",
+    "test": "ng test --watch=false",
+    "test:watch": "ng test"
+  },
+  "dependencies": {
+    "@angular/common": "^22.0.0",
+    "@angular/compiler": "^22.0.0",
+    "@angular/core": "^22.0.0",
+    "@angular/forms": "^22.0.0",
+    "@angular/platform-browser": "^22.0.0",
+    "@angular/router": "^22.0.0",
+    "@fontsource-variable/dm-sans": "^5.3.0",
+    "rxjs": "^7.8.2",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@angular/build": "^22.0.0",
+    "@angular/cli": "^22.0.0",
+    "@angular/compiler-cli": "^22.0.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "jsdom": "^31.0.1",
+    "json-server": "1.0.0-beta.3",
+    "postcss": "^8.5.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~6.0.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,412 @@
+@import "tailwindcss";
+
+/* ============================================================================
+   CIVILEA DESIGN SYSTEM — SANZO WADA COMBINATION #244 ("KROUMIRIE ATLAS")
+   A Dictionary of Color Combinations, Vol. 1 · p. 153
+   Swatches:
+     Antwerp Blue     (#006B8F) — Primary Reservoir & Water Level
+     Andover Green    (#5B6E63) — Healthy Watershed & Safe Status
+     Vinaceous Tawny  (#B84A1B) — Storm Surge & Critical Alerts
+     Light Brown Drab (#9D8387) — Structural Bounds & Secondary Context
+   ============================================================================ */
+
+:root {
+  color-scheme: light;
+
+  /* Core Surfaces (Warm Mineral Paper — Calm & Easy on the Eyes) */
+  --bg-canvas: #F7F7F5;
+  --bg-surface: #FFFFFF;
+  --bg-surface-alt: #F3F1ED;
+  --bg-elevated: #FFFFFF;
+  --border-subtle: #E6E2DE;
+  --border-strong: #CEC7C3;
+
+  /* Calm Dark-Slate Left Navigation Rail */
+  --rail-bg: #1C282C;
+  --rail-surface: #25343A;
+  --rail-border: rgba(207, 212, 210, 0.14);
+  --rail-fg: #CFD6D5;
+  --rail-fg-active: #FFFFFF;
+
+  /* Typography (Softer Contrast for Long Shift Viewing) */
+  --text-primary: #1F2A2E;
+  --text-secondary: #515E63;
+  --text-muted: #768084;
+
+  /* Sanzo Wada #244 Swatches */
+  --wada-antwerp: #006B8F;
+  --wada-andover: #5B6E63;
+  --wada-tawny: #B84A1B;
+  --wada-drab: #9D8387;
+
+  /* Semantic Aliases */
+  --accent-primary: #006B8F;
+  --accent-primary-soft: rgba(0, 107, 143, 0.09);
+  --accent-cobalt: #006B8F;
+  --accent-cobalt-soft: rgba(0, 107, 143, 0.09);
+  --accent-olive: #5B6E63;
+  --accent-olive-soft: rgba(91, 110, 99, 0.12);
+  --accent-grenadine: #B84A1B;
+  --accent-grenadine-raw: #B84A1B;
+  --accent-grenadine-soft: rgba(184, 74, 27, 0.11);
+  --accent-drab: #9D8387;
+  --accent-drab-soft: rgba(157, 131, 135, 0.15);
+  --accent-amber: #A66E1B;
+  --accent-amber-soft: rgba(166, 110, 27, 0.13);
+
+  /* Semantic Risk States */
+  --risk-0-bg: rgba(91, 110, 99, 0.13);
+  --risk-0-fg: #3B4C42;
+  --risk-1-bg: rgba(166, 110, 27, 0.14);
+  --risk-1-fg: #82530E;
+  --risk-2-bg: rgba(184, 74, 27, 0.13);
+  --risk-2-fg: #9A3A12;
+  --risk-3-bg: rgba(157, 131, 135, 0.20);
+  --risk-3-fg: #5B4649;
+
+  /* Forecast Charts */
+  --chart-grid: #EEEAE6;
+  --chart-line-1: #006B8F;
+  --chart-line-2: #5B6E63;
+  --chart-line-3: #B84A1B;
+  --chart-line-ai: #8B8083;
+  --chart-band: rgba(0, 107, 143, 0.12);
+  --chart-band-fused: rgba(184, 74, 27, 0.12);
+  --chart-zone-2: rgba(157, 131, 135, 0.05);
+  --chart-zone-3: rgba(157, 131, 135, 0.09);
+  --chart-zone-4: rgba(157, 131, 135, 0.14);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #121A1D;
+  --bg-surface: #1A2428;
+  --bg-surface-alt: #212D32;
+  --bg-elevated: #243238;
+  --border-subtle: rgba(207, 212, 210, 0.13);
+  --border-strong: rgba(207, 212, 210, 0.24);
+
+  --rail-bg: #0E1518;
+  --rail-surface: #1A252A;
+  --rail-border: rgba(207, 212, 210, 0.12);
+  --rail-fg: #A8B5B8;
+  --rail-fg-active: #F4F6F5;
+
+  --text-primary: #F0F3F2;
+  --text-secondary: #B7C2C4;
+  --text-muted: #8A9699;
+
+  --wada-antwerp: #45A6C6;
+  --wada-andover: #84A592;
+  --wada-tawny: #E0784D;
+  --wada-drab: #C0A9AC;
+
+  --accent-primary: #45A6C6;
+  --accent-primary-soft: rgba(69, 166, 198, 0.16);
+  --accent-cobalt: #45A6C6;
+  --accent-cobalt-soft: rgba(69, 166, 198, 0.16);
+  --accent-olive: #84A592;
+  --accent-olive-soft: rgba(132, 165, 146, 0.18);
+  --accent-grenadine: #E0784D;
+  --accent-grenadine-raw: #E0784D;
+  --accent-grenadine-soft: rgba(224, 120, 77, 0.18);
+  --accent-drab: #C0A9AC;
+  --accent-drab-soft: rgba(192, 169, 172, 0.18);
+  --accent-amber: #DFAC52;
+  --accent-amber-soft: rgba(223, 172, 82, 0.18);
+
+  --risk-0-bg: rgba(132, 165, 146, 0.18);
+  --risk-0-fg: #A9CBB7;
+  --risk-1-bg: rgba(223, 172, 82, 0.18);
+  --risk-1-fg: #F0CA7D;
+  --risk-2-bg: rgba(224, 120, 77, 0.22);
+  --risk-2-fg: #F49D78;
+  --risk-3-bg: rgba(192, 169, 172, 0.20);
+  --risk-3-fg: #DDD0D2;
+
+  --chart-grid: rgba(207, 212, 210, 0.09);
+  --chart-line-1: #45A6C6;
+  --chart-line-2: #84A592;
+  --chart-line-3: #E0784D;
+  --chart-line-ai: #9FA8AB;
+  --chart-band: rgba(69, 166, 198, 0.16);
+  --chart-band-fused: rgba(224, 120, 77, 0.18);
+  --chart-zone-2: rgba(192, 169, 172, 0.05);
+  --chart-zone-3: rgba(192, 169, 172, 0.09);
+  --chart-zone-4: rgba(192, 169, 172, 0.14);
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  /* Keep utility .font-mono soft and aligned with tabular numerals rather than harsh code font */
+  .font-mono {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+
+  code,
+  pre {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Calm Architectural Panels (Clean 1px Borders, Gentle 6px Corners) */
+.civ-panel,
+.civ-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.civ-card-alt {
+  background-color: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.civ-label {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.civ-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.22rem 0.6rem;
+  border-radius: 9999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.civ-btn-primary {
+  background-color: var(--accent-primary);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-weight: 600;
+  padding: 0.5rem 0.95rem;
+  transition: opacity 140ms ease, background-color 140ms ease;
+  cursor: pointer;
+}
+
+.civ-btn-primary:hover {
+  opacity: 0.92;
+}
+
+.civ-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.civ-btn-secondary {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font-weight: 500;
+  padding: 0.45rem 0.9rem;
+  transition: border-color 140ms ease, background-color 140ms ease;
+  cursor: pointer;
+}
+
+.civ-btn-secondary:hover {
+  background-color: var(--bg-surface-alt);
+  border-color: var(--accent-primary);
+}
+
+.civ-btn-danger {
+  background-color: var(--accent-grenadine);
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-weight: 600;
+  padding: 0.45rem 0.9rem;
+  cursor: pointer;
+}
+
+.civ-input {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text-primary);
+  transition: border-color 140ms ease;
+}
+
+.civ-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+/* Clean Interactive Dam Checkpoint Pills */
+.civ-map-pin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  background: rgba(24, 34, 38, 0.90);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  backdrop-filter: blur(4px);
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.civ-map-pin:hover,
+.civ-map-pin.is-active {
+  transform: scale(1.05);
+  border-color: #FFFFFF;
+  background: #006B8F;
+  z-index: 20;
+}
+
+.civ-map-pin .pin-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   DAM ASSISTANT CONVERSATIONAL FONT & ANIMATED CARTOON MASCOT
+   ============================================================================ */
+.civ-assistant-font,
+.civ-assistant-font * {
+  font-family: "Outfit", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@keyframes mascotIdleBob {
+  0%, 62%, 100% { transform: translateY(0) rotate(0deg); }
+  68% { transform: translateY(-2.5px) rotate(-5deg); }
+  75% { transform: translateY(-1px) rotate(5deg); }
+  82% { transform: translateY(-2px) rotate(-2deg); }
+  90% { transform: translateY(0) rotate(0deg); }
+}
+
+@keyframes mascotBlink {
+  0%, 16%, 20%, 66%, 70%, 100% { transform: scaleY(1); }
+  18%, 68% { transform: scaleY(0.12); }
+}
+
+@keyframes mascotGlance {
+  0%, 58%, 100% { transform: translateX(0); }
+  65%, 72% { transform: translateX(1.6px); }
+  78%, 84% { transform: translateX(-1.5px); }
+  90% { transform: translateX(0); }
+}
+
+@keyframes mascotIdleWave {
+  0%, 68%, 100% { transform: rotate(0deg); }
+  74% { transform: rotate(-18deg); }
+  80% { transform: rotate(14deg); }
+  86% { transform: rotate(-12deg); }
+  92% { transform: rotate(0deg); }
+}
+
+@keyframes mascotHoverWave {
+  0%, 100% { transform: rotate(-14deg); }
+  50% { transform: rotate(24deg); }
+}
+
+@keyframes mascotHoverHop {
+  0%, 100% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-3.5px) scale(1.04); }
+}
+
+.civ-mascot-btn {
+  box-shadow: 0 8px 22px rgba(20, 32, 38, 0.24), 0 0 0 2px rgba(0, 107, 143, 0.22);
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 220ms ease;
+}
+
+.civ-mascot-btn:hover {
+  transform: translateY(-3px) scale(1.08);
+  box-shadow: 0 12px 28px rgba(0, 107, 143, 0.34), 0 0 0 3px rgba(0, 107, 143, 0.45);
+}
+
+.civ-mascot-head {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mascotIdleBob 7.5s ease-in-out infinite;
+}
+
+.civ-mascot-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mascotBlink 6.2s ease-in-out infinite;
+}
+
+.civ-mascot-pupils {
+  animation: mascotGlance 7.5s ease-in-out infinite;
+}
+
+.civ-mascot-hand {
+  transform-box: fill-box;
+  transform-origin: 20% 80%;
+  animation: mascotIdleWave 7.5s ease-in-out infinite;
+}
+
+.civ-mascot-smile-hover {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.civ-mascot-smile-idle {
+  opacity: 1;
+  transition: opacity 160ms ease;
+}
+
+.civ-mascot-btn:hover .civ-mascot-head {
+  animation: mascotHoverHop 0.65s ease-in-out infinite;
+}
+
+.civ-mascot-btn:hover .civ-mascot-hand {
+  animation: mascotHoverWave 0.42s ease-in-out infinite;
+}
+
+.civ-mascot-btn:hover .civ-mascot-smile-idle {
+  opacity: 0;
+}
+
+.civ-mascot-btn:hover .civ-mascot-smile-hover {
+  opacity: 1;
+}
+
+.civ-mascot-tooltip {
+  opacity: 0;
+  transform: translateX(8px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.civ-mascot-wrap:hover .civ-mascot-tooltip {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+}
