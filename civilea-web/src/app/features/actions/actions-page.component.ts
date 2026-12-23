@@ -1,3 +1,4 @@
+import { DatePipe } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
 import { ConfirmService } from '../../core/services/confirm.service';
 import { DamStateService } from '../../core/services/dam-state.service';
@@ -9,7 +10,7 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
 @Component({
   selector: 'app-actions-page',
   standalone: true,
-  imports: [RiskBadgeDirective, FogClassLabelPipe],
+  imports: [DatePipe, RiskBadgeDirective, FogClassLabelPipe],
   template: `
     <section class="space-y-4">
       <!-- Clean Header -->
@@ -19,7 +20,7 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
             Operator Actions &amp; Gate Control
           </h1>
           <p class="mt-0.5 text-xs" style="color: var(--text-muted);">
-            Recommended steps based on live readings and 24-hour rainfall outlook.
+            Recommended steps based on live readings and 24-hour rainfall outlook. Every dispatched command is saved to the station archive.
           </p>
         </div>
         <span class="civ-badge" [appRiskBadge]="dam.telemetry().fogClass">
@@ -113,9 +114,10 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
                     <button
                       type="button"
                       class="civ-btn-primary text-xs"
-                      (click)="applyValveCommand(action.recommendedValvePct!)"
+                      [disabled]="dam.isDispatchingAction()"
+                      (click)="applyValveCommand(action.recommendedValvePct!, action.title)"
                     >
-                      Set Gate to {{ action.recommendedValvePct }}%
+                      Dispatch Gate to {{ action.recommendedValvePct }}%
                     </button>
                   </div>
                 }
@@ -192,10 +194,98 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
             </div>
           </div>
 
-          <button type="button" class="civ-btn-primary w-full text-xs" (click)="sendDownlinkCommand()">
-            Send Sluice Gate Command
+          <button
+            type="button"
+            class="civ-btn-primary w-full text-xs"
+            [disabled]="dam.isDispatchingAction()"
+            (click)="sendDownlinkCommand()"
+          >
+            {{ dam.isDispatchingAction() ? 'Saving Command...' : 'Send Sluice Gate Command' }}
           </button>
         </div>
+      </div>
+
+      <!-- Persisted Operator Command Log (live from station archive) -->
+      <div class="civ-panel p-4">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-2.5" style="border-color: var(--border-subtle);">
+          <div>
+            <h2 class="text-sm font-semibold" style="color: var(--text-primary);">
+              Dispatched Commands &amp; Action Archive
+            </h2>
+            <p class="mt-0.5 text-xs" style="color: var(--text-muted);">
+              Recorded gate adjustments and operator actions stored in the station database.
+            </p>
+          </div>
+          <button
+            type="button"
+            (click)="dam.fetchActionHistory()"
+            class="civ-btn-secondary py-1 text-xs"
+          >
+            Refresh Archive
+          </button>
+        </div>
+
+        @if (dam.actionHistory().length) {
+          <div class="overflow-x-auto">
+            <table class="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr class="border-b text-[11px] font-semibold" style="border-color: var(--border-strong); color: var(--text-muted);">
+                  <th class="py-2 pr-4">Time</th>
+                  <th class="py-2 pr-4">Command</th>
+                  <th class="py-2 pr-4">Gate Target</th>
+                  <th class="py-2 pr-4">Note</th>
+                  <th class="py-2 pr-4">Status</th>
+                  <th class="py-2 text-right">Update</th>
+                </tr>
+              </thead>
+              <tbody class="tabular-nums">
+                @for (item of dam.actionHistory().slice(0, 10); track item.actionId) {
+                  <tr class="border-b" style="border-color: var(--border-subtle);">
+                    <td class="py-2.5 pr-4 whitespace-nowrap" style="color: var(--text-muted);">
+                      {{ item.createdAt | date: 'MMM d, HH:mm' }}
+                    </td>
+                    <td class="py-2.5 pr-4 font-semibold" style="color: var(--text-primary);">
+                      {{ formatActionType(item.actionType) }}
+                    </td>
+                    <td class="py-2.5 pr-4 font-semibold" style="color: var(--accent-primary);">
+                      {{ item.commandedValvePct !== null ? item.commandedValvePct + '%' : '—' }}
+                    </td>
+                    <td class="max-w-xs truncate py-2.5 pr-4" style="color: var(--text-secondary);">
+                      {{ item.operatorNote || 'Standard dispatch' }}
+                    </td>
+                    <td class="py-2.5 pr-4">
+                      <span
+                        class="civ-badge"
+                        [style.backgroundColor]="item.status === 'completed' ? 'var(--risk-0-bg)' : item.status === 'dismissed' ? 'var(--bg-surface-alt)' : 'var(--risk-1-bg)'"
+                        [style.color]="item.status === 'completed' ? 'var(--risk-0-fg)' : item.status === 'dismissed' ? 'var(--text-muted)' : 'var(--risk-1-fg)'"
+                      >
+                        {{ item.status }}
+                      </span>
+                    </td>
+                    <td class="py-2.5 text-right whitespace-nowrap">
+                      @if (item.status !== 'completed') {
+                        <button
+                          type="button"
+                          (click)="dam.updateActionStatus(item.actionId, 'completed')"
+                          class="cursor-pointer text-xs font-semibold hover:underline"
+                          style="color: var(--accent-olive);"
+                        >
+                          Mark Completed
+                        </button>
+                      } @else {
+                        <span class="text-[11px]" style="color: var(--text-muted);">Verified</span>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        } @else {
+          <p class="py-6 text-center text-xs" style="color: var(--text-muted);">
+            No gate commands dispatched yet. Use the slider above to log a sluice gate command to the station archive.
+          </p>
+        }
       </div>
     </section>
   `,
@@ -223,15 +313,24 @@ export class ActionsPageComponent {
     this.expandedActionId.update((cur) => (cur === id ? null : id));
   }
 
-  async applyValveCommand(pct: number): Promise<void> {
+  formatActionType(code: string): string {
+    if (code === 'VALVE_ADJUST') return 'Sluice Gate Adjustment';
+    return code.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  async applyValveCommand(pct: number, reason?: string): Promise<void> {
     const ok = await this.confirm.ask({
-      title: `Set Sluice Gate to ${pct}%?`,
-      message: `Updates target opening to ${pct}% and refreshes the 24-hour clearance outlook.`,
-      confirmLabel: `Set ${pct}%`,
+      title: `Dispatch Sluice Gate to ${pct}%?`,
+      message: `Records a ${pct}% gate target in the station archive and updates the 24-hour clearance outlook.`,
+      confirmLabel: `Dispatch ${pct}%`,
     });
     if (ok) {
-      this.dam.setValveOpening(pct);
-      this.toast.show(`Sluice gate opening set to ${pct}%.`, 'success');
+      this.dam.dispatchOperatorAction({
+        actionType: 'VALVE_ADJUST',
+        commandedValvePct: pct,
+        triggerSource: 'forecast',
+        operatorNote: reason || `Recommended sluice opening (${pct}%)`,
+      });
     }
   }
 
@@ -239,11 +338,16 @@ export class ActionsPageComponent {
     const pct = this.dam.valveOpeningPct();
     const ok = await this.confirm.ask({
       title: 'Confirm Sluice Gate Command?',
-      message: `Send remote gate opening command (${pct}%) to Barrage Beni M'Tir bottom outlet?`,
+      message: `Send and record remote gate opening command (${pct}%) for Barrage Beni M'Tir bottom outlet?`,
       confirmLabel: 'Send Command',
     });
     if (ok) {
-      this.toast.show(`Sluice gate command queued (${pct}% opening).`, 'info');
+      this.dam.dispatchOperatorAction({
+        actionType: 'VALVE_ADJUST',
+        commandedValvePct: pct,
+        triggerSource: 'manual',
+        operatorNote: `Manual operator gate adjustment to ${pct}%`,
+      });
     }
   }
 

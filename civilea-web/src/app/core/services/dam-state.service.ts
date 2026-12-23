@@ -10,6 +10,8 @@ import {
   ForecastHorizon,
   MqttAlertEvent,
   OperatorAction,
+  PersistedOperatorAction,
+  ReplaySource,
   SensorCalibrationPatch,
   SensorHealthItem,
   StationConfig,
@@ -113,14 +115,25 @@ export class DamStateService {
   private replayTimer: ReturnType<typeof setInterval> | null = null;
   private livePollTimer: ReturnType<typeof setInterval> | null = null;
 
-  /** Default to LIVE Render v3.2 API with seamless toggle to 24h Storm Replay */
+  /** Default to LIVE Render v3.3 API with seamless toggle to Archive / Crisis Replay */
   readonly dataMode = signal<'live' | 'mock'>('live');
+  readonly replaySource = signal<ReplaySource>('archive');
   readonly replaySteps = FLASH_FLOOD_CURVE;
-  readonly replayIndex = signal(4);
+  readonly archiveReplaySteps = signal<ReplayStep[]>([]);
+  readonly activeReplaySteps = computed<ReplayStep[]>(() => {
+    if (this.replaySource() === 'archive' && this.archiveReplaySteps().length >= 2) {
+      return this.archiveReplaySteps();
+    }
+    return FLASH_FLOOD_CURVE;
+  });
+  readonly replayIndex = signal(0);
   readonly isReplaying = signal(false);
   readonly faultInjected = signal(false);
   readonly valveOpeningPct = signal(25);
   readonly selectedSensorId = signal<string | null>(null);
+  readonly actionHistory = signal<PersistedOperatorAction[]>([]);
+  readonly isDispatchingAction = signal(false);
+  readonly isSavingConfig = signal(false);
 
   /** Controllable Storm Scenario Override (test only — zero archive writes) */
   readonly weatherOverride = signal<WeatherOverrideConfig>({
@@ -193,68 +206,62 @@ export class DamStateService {
   readonly completedActionIds = signal<Set<string>>(new Set());
   readonly readAlertIds = signal<Set<string>>(new Set());
 
-  readonly alerts = signal<MqttAlertEvent[]>([
-    {
-      id: 'evt-301',
-      timestamp: new Date(Date.now() - 18_000).toISOString(),
-      topic: 'civilea/cloud/telemetry',
-      qos: 1,
-      fogClass: 0,
-      stationId: '0',
-      message: '24-hour water level forecast updated with regional rainfall data — crest clearance remains safe.',
-      payloadSummary: '24h hydrological outlook · Live rainfall coupling active · Normal operation',
-    },
-    {
-      id: 'evt-300',
-      timestamp: new Date(Date.now() - 85_000).toISOString(),
-      topic: 'civilea/cloud/maintenance',
-      qos: 1,
-      fogClass: 3,
-      stationId: '0',
-      message: 'Crest ultrasonic level sensor lost echo signal — automatic flood forecast paused for safety until inspected.',
-      payloadSummary: 'Clearance reading invalid (-1.0 cm) · Physical overflow switch remains active',
-    },
-    {
-      id: 'evt-299',
-      timestamp: new Date(Date.now() - 210_000).toISOString(),
-      topic: 'civilea/cloud/telemetry',
-      qos: 0,
-      fogClass: 0,
-      stationId: '0',
-      message: 'Routine station check recorded — reservoir level, discharge, and embankment instruments normal.',
-      payloadSummary: 'All 6 dam instruments healthy · 30-second reporting interval',
-    },
-  ]);
+  /** Live station events & notifications hydrated from Supabase fact_notifications */
+  readonly alerts = signal<MqttAlertEvent[]>([]);
 
   readonly unreadAlertCount = computed(() => {
     const read = this.readAlertIds();
-    return this.alerts().filter((a) => !read.has(a.id)).length;
+    return this.alerts().filter((a) => !a.isRead && !read.has(a.id)).length;
   });
 
   isAlertRead(id: string): boolean {
-    return this.readAlertIds().has(id);
+    const item = this.alerts().find((a) => a.id === id);
+    return Boolean(item?.isRead) || this.readAlertIds().has(id);
   }
 
   markAlertRead(id: string): void {
+    const target = this.alerts().find((a) => a.id === id);
     this.readAlertIds.update((prev) => {
       if (prev.has(id)) return prev;
       const next = new Set(prev);
       next.add(id);
       return next;
     });
+    this.alerts.update((list) => list.map((a) => (a.id === id ? { ...a, isRead: true } : a)));
+
+    if (target?.eventId !== undefined && !target.isRead) {
+      this.http.patch(`${RENDER_API_BASE}/events/${target.eventId}/read`, { is_read: true }).subscribe({
+        error: () => {
+          // Optimistic state retained; next poll reconciles
+        },
+      });
+    }
   }
 
   markAllAlertsRead(): void {
-    this.readAlertIds.set(new Set(this.alerts().map((a) => a.id)));
+    const allIds = this.alerts().map((a) => a.id);
+    this.readAlertIds.set(new Set(allIds));
+    this.alerts.update((list) => list.map((a) => ({ ...a, isRead: true })));
+
+    this.http.post(`${RENDER_API_BASE}/events/read-all?station_id=0`, {}).subscribe({
+      error: () => {
+        // Optimistic state retained
+      },
+    });
   }
 
   constructor() {
-    // Hydrate live Render v3.2 state & diagnostics on boot
+    // Hydrate live Render v3.3 state, Supabase events, actions, station config & history on boot
     this.runFullDiagnostics(true);
     this.fetchLiveDashboard(true);
+    this.fetchStationConfig();
+    this.fetchEvents();
+    this.fetchActionHistory();
+    this.fetchTelemetryHistory();
     this.livePollTimer = setInterval(() => {
       if (this.dataMode() === 'live') {
         this.fetchLiveDashboard(true);
+        this.fetchEvents();
       }
     }, 30_000);
   }
@@ -290,7 +297,9 @@ export class DamStateService {
       };
     }
 
-    const step = FLASH_FLOOD_CURVE[this.replayIndex()];
+    const steps = this.activeReplaySteps();
+    const safeIdx = Math.max(0, Math.min(steps.length - 1, this.replayIndex()));
+    const step = steps[safeIdx] ?? FLASH_FLOOD_CURVE[0];
     const ultraCal = this.sensorCalibrations()['s-ultra-0'];
     const flowCal = this.sensorCalibrations()['s-flow-0'];
     const valveDelta = valve - 25;
@@ -1037,6 +1046,21 @@ export class DamStateService {
         if (data?.valve_opening_pct != null) {
           this.valveOpeningPct.set(Number(data.valve_opening_pct));
         }
+        // Hydrate station alert limits from live Supabase dim_station fields
+        if (data?.station_name || data?.critical_clearance_cm != null) {
+          this.config.update((cur) => ({
+            stationName: String(data.station_name ?? cur.stationName),
+            devEui: String(data.dev_eui ?? cur.devEui),
+            criticalClearanceCm: Number(data.critical_clearance_cm ?? cur.criticalClearanceCm),
+            warningClearanceCm: Number(data.warning_clearance_cm ?? cur.warningClearanceCm),
+            edgeAnomalyThreshold: Number(data.edge_anomaly_threshold ?? cur.edgeAnomalyThreshold),
+            heartbeatSeconds: Number(data.heartbeat_sec ?? cur.heartbeatSeconds),
+            autoValveTriggerClass2:
+              data.auto_valve_on_class2 !== undefined && data.auto_valve_on_class2 !== null
+                ? Boolean(data.auto_valve_on_class2)
+                : cur.autoValveTriggerClass2,
+          }));
+        }
         if (data?.weather) {
           const w = data.weather;
           this.weather.set({
@@ -1066,6 +1090,10 @@ export class DamStateService {
         }));
         this.isSyncingLive.set(false);
         if (!silent) {
+          this.fetchEvents();
+          this.fetchActionHistory();
+          this.fetchTelemetryHistory();
+          this.fetchStationConfig();
           this.toast.show(
             ov.enabled
               ? `Storm scenario applied (${ov.precipNext6hMm} mm/6h — test only, live data unchanged).`
@@ -1236,18 +1264,220 @@ export class DamStateService {
         drift_offset: patch.driftOffset,
       })
       .subscribe({
-        next: () => this.toast.show(`Sensor calibration saved for ${sensorId}.`, 'success'),
+        next: () => {
+          this.toast.show(`Sensor calibration saved for ${sensorId}.`, 'success');
+          this.fetchEvents();
+        },
         error: () => this.toast.show(`Calibration applied locally (${sensorId}).`, 'info'),
       });
   }
 
+  /** Hydrate full dim_station alert thresholds from Supabase */
+  fetchStationConfig(): void {
+    this.http.get<any>(`${RENDER_API_BASE}/station/0`).subscribe({
+      next: (row) => {
+        if (!row) return;
+        this.config.update((cur) => ({
+          stationName: String(row.station_name ?? cur.stationName),
+          devEui: String(row.dev_eui ?? cur.devEui),
+          criticalClearanceCm: Number(row.critical_clearance_cm ?? cur.criticalClearanceCm),
+          warningClearanceCm: Number(row.warning_clearance_cm ?? cur.warningClearanceCm),
+          edgeAnomalyThreshold: Number(row.edge_anomaly_threshold ?? cur.edgeAnomalyThreshold),
+          heartbeatSeconds: Number(row.heartbeat_sec ?? cur.heartbeatSeconds),
+          autoValveTriggerClass2:
+            row.auto_valve_on_class2 !== undefined && row.auto_valve_on_class2 !== null
+              ? Boolean(row.auto_valve_on_class2)
+              : cur.autoValveTriggerClass2,
+        }));
+      },
+      error: () => {
+        // Fallback config already hydrated from /dashboard/latest
+      },
+    });
+  }
+
+  /** Hydrate persisted notifications & event log from Supabase fact_notifications */
+  fetchEvents(): void {
+    this.http.get<any>(`${RENDER_API_BASE}/events?station_id=0&limit=40`).subscribe({
+      next: (res) => {
+        const rows: any[] = res?.events ?? [];
+        const mapped: MqttAlertEvent[] = rows.map((r) => {
+          const cat = (r.category ?? 'telemetry') as NonNullable<MqttAlertEvent['category']>;
+          const topic: MqttAlertEvent['topic'] =
+            cat === 'alert'
+              ? 'civilea/cloud/alerts'
+              : cat === 'maintenance'
+                ? 'civilea/cloud/maintenance'
+                : 'civilea/cloud/telemetry';
+          const fog = Number(r.fog_class_id ?? 0);
+          const fogClass: FogClass = fog === 3 ? 3 : fog === 2 ? 2 : fog === 1 ? 1 : 0;
+          const sev = Number(r.severity ?? 0);
+          const qos = sev === 2 ? 2 : sev === 1 ? 1 : 0;
+          return {
+            id: `db-evt-${r.event_id}`,
+            eventId: Number(r.event_id),
+            timestamp: String(r.created_at ?? new Date().toISOString()),
+            topic,
+            category: cat,
+            qos,
+            fogClass,
+            stationId: String(r.station_id ?? '0'),
+            message: String(r.message ?? ''),
+            payloadSummary: String(r.detail ?? ''),
+            isRead: Boolean(r.is_read),
+          };
+        });
+        this.alerts.set(mapped);
+        this.readAlertIds.set(new Set(mapped.filter((m) => m.isRead).map((m) => m.id)));
+      },
+      error: () => {
+        // Keep current list on transient network blip
+      },
+    });
+  }
+
+  /** Hydrate persisted operator commands from Supabase fact_operator_actions */
+  fetchActionHistory(): void {
+    this.http.get<any>(`${RENDER_API_BASE}/actions?station_id=0&limit=25`).subscribe({
+      next: (res) => {
+        const rows: any[] = res?.actions ?? [];
+        this.actionHistory.set(
+          rows.map((r) => ({
+            actionId: Number(r.action_id),
+            createdAt: String(r.created_at ?? new Date().toISOString()),
+            stationId: String(r.station_id ?? '0'),
+            triggerSource: (r.trigger_source ?? 'manual') as PersistedOperatorAction['triggerSource'],
+            actionType: String(r.action_type ?? 'VALVE_ADJUST'),
+            commandedValvePct: r.commanded_valve_pct != null ? Number(r.commanded_valve_pct) : null,
+            status: (r.status ?? 'dispatched') as PersistedOperatorAction['status'],
+            operatorNote: r.operator_note != null ? String(r.operator_note) : null,
+          })),
+        );
+      },
+      error: () => {
+        // Silent fallback
+      },
+    });
+  }
+
+  /** Dispatch and persist a sluice gate or operator action directly to Supabase fact_operator_actions */
+  dispatchOperatorAction(params: {
+    actionType: string;
+    commandedValvePct?: number;
+    triggerSource?: PersistedOperatorAction['triggerSource'];
+    operatorNote?: string;
+  }): void {
+    this.isDispatchingAction.set(true);
+    const live = this.liveBackendState();
+    if (params.commandedValvePct !== undefined) {
+      this.setValveOpening(params.commandedValvePct);
+    }
+
+    const body = {
+      station_id: '0',
+      telemetry_id: live?.telemetry_id ?? null,
+      forecast_id: live?.forecast_id ?? null,
+      weather_id: live?.weather_id ?? null,
+      trigger_source: params.triggerSource ?? 'manual',
+      action_type: params.actionType,
+      commanded_valve_pct: params.commandedValvePct ?? null,
+      operator_note: params.operatorNote ?? null,
+    };
+
+    this.http.post<any>(`${RENDER_API_BASE}/actions`, body).subscribe({
+      next: (res) => {
+        this.isDispatchingAction.set(false);
+        const persisted = Boolean(res?.persisted);
+        const pctLabel = params.commandedValvePct !== undefined ? ` (${params.commandedValvePct}% opening)` : '';
+        this.toast.show(
+          persisted
+            ? `Sluice gate command saved to station archive${pctLabel}.`
+            : `Command queued locally${pctLabel}.`,
+          'success',
+        );
+        this.fetchActionHistory();
+        this.fetchEvents();
+      },
+      error: () => {
+        this.isDispatchingAction.set(false);
+        this.toast.show('Could not reach cloud archive — command applied locally.', 'warning');
+      },
+    });
+  }
+
+  /** Mark a persisted operator action as completed or dismissed in Supabase */
+  updateActionStatus(actionId: number, status: PersistedOperatorAction['status']): void {
+    this.actionHistory.update((list) =>
+      list.map((item) => (item.actionId === actionId ? { ...item, status } : item)),
+    );
+    this.http.patch(`${RENDER_API_BASE}/actions/${actionId}`, { status }).subscribe({
+      next: () => this.toast.show(`Action #${actionId} marked ${status}.`, 'success'),
+      error: () => this.toast.show('Failed to update action status in archive.', 'warning'),
+    });
+  }
+
+  /** Fetch real chronological telemetry history from Supabase fact_telemetry for Archive Replay */
+  fetchTelemetryHistory(): void {
+    this.http.get<any>(`${RENDER_API_BASE}/telemetry/history?station_id=0&limit=48`).subscribe({
+      next: (res) => {
+        const rows: any[] = res?.records ?? [];
+        if (!rows.length) {
+          this.archiveReplaySteps.set([]);
+          return;
+        }
+        const steps: ReplayStep[] = rows.map((r) => {
+          const dt = new Date(r.recorded_at ?? new Date().toISOString());
+          const hh = String(dt.getHours()).padStart(2, '0');
+          const mm = String(dt.getMinutes()).padStart(2, '0');
+          const fogNum = Number(r.fog_class_id ?? 0);
+          const fogClass: FogClass = fogNum === 3 ? 3 : fogNum === 2 ? 2 : fogNum === 1 ? 1 : 0;
+          const phase =
+            fogClass === 3
+              ? 'Recorded Sensor Fault'
+              : fogClass === 2
+                ? 'Recorded Critical Surge'
+                : fogClass === 1
+                  ? 'Recorded Watch Condition'
+                  : 'Recorded Normal Reading';
+          return {
+            hourLabel: `${hh}:${mm}`,
+            phase: `${phase} · #${r.telemetry_id}`,
+            distanceCm: Number(Number(r.distance_cm ?? 28.0).toFixed(1)),
+            flowRateLMin: Number(Number(r.flow_rate_l_min ?? 0).toFixed(1)),
+            rainRaw: Math.round(Number(r.rain_raw ?? 4000)),
+            soilRaw: Math.round(Number(r.soil_raw ?? 2400)),
+            tdsVoltage: Number(Number(r.tds_voltage ?? 1.1).toFixed(2)),
+            edgeAiScore: Number(Number(r.edge_ai_score ?? 0.1).toFixed(2)),
+            fogClass,
+            overflowAlert: Boolean(r.overflow_alert),
+          };
+        });
+        this.archiveReplaySteps.set(steps);
+        if (this.replaySource() === 'archive' && this.replayIndex() >= steps.length) {
+          this.replayIndex.set(steps.length - 1);
+        }
+      },
+      error: () => {
+        // Keep crisis drill available
+      },
+    });
+  }
+
+  setReplaySource(source: ReplaySource): void {
+    this.stopReplay();
+    this.replaySource.set(source);
+    const list = this.activeReplaySteps();
+    this.replayIndex.set(source === 'archive' ? Math.max(0, list.length - 1) : 4);
+    this.dataMode.set('mock');
+    this.faultInjected.set(false);
+  }
+
   setReplayIndex(index: number): void {
     if (this.dataMode() !== 'mock') this.dataMode.set('mock');
-    const clamped = Math.max(0, Math.min(FLASH_FLOOD_CURVE.length - 1, index));
+    const steps = this.activeReplaySteps();
+    const clamped = Math.max(0, Math.min(steps.length - 1, index));
     this.replayIndex.set(clamped);
     this.faultInjected.set(false);
-    const snap = this.telemetry();
-    this.pushAlertFromSnapshot(snap, `Replay jumped to ${FLASH_FLOOD_CURVE[clamped].hourLabel} (${FLASH_FLOOD_CURVE[clamped].phase})`);
   }
 
   toggleReplay(): void {
@@ -1258,15 +1488,15 @@ export class DamStateService {
     this.dataMode.set('mock');
     this.isReplaying.set(true);
     this.faultInjected.set(false);
-    this.toast.show('24-Hour Flash-Flood Replay started.', 'info');
+    const label = this.replaySource() === 'archive' && this.archiveReplaySteps().length >= 2
+      ? 'Recorded station archive replay started.'
+      : '24-Hour Flash-Flood Crisis Drill started.';
+    this.toast.show(label, 'info');
     this.replayTimer = setInterval(() => {
-      const next = (this.replayIndex() + 1) % FLASH_FLOOD_CURVE.length;
+      const steps = this.activeReplaySteps();
+      const next = (this.replayIndex() + 1) % Math.max(1, steps.length);
       this.replayIndex.set(next);
-      const snap = this.telemetry();
-      if (snap.fogClass >= 1) {
-        this.pushAlertFromSnapshot(snap, `Replay ${FLASH_FLOOD_CURVE[next].hourLabel}: ${FLASH_FLOOD_CURVE[next].phase}`);
-      }
-    }, 2400);
+    }, 2000);
   }
 
   stopReplay(): void {
@@ -1282,19 +1512,6 @@ export class DamStateService {
     this.faultInjected.set(next);
     if (next) {
       this.stopReplay();
-      this.alerts.update((list) => [
-        {
-          id: `evt-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          topic: 'civilea/cloud/maintenance',
-          qos: 1,
-          fogClass: 3,
-          stationId: '0',
-          message: 'Test ultrasonic sensor fault active — automatic flood forecast paused for safety.',
-          payloadSummary: 'Crest clearance reading invalid (-1.0 cm) · Physical overflow switch active',
-        },
-        ...list,
-      ]);
       this.toast.show('Test sensor fault active — automatic forecast paused for safety.', 'warning');
     } else {
       this.toast.show('Sensor fault cleared — live readings restored.', 'success');
@@ -1316,30 +1533,32 @@ export class DamStateService {
 
   saveConfig(nextConfig: StationConfig): void {
     this.config.set(nextConfig);
-    this.toast.show('Station threshold configuration updated.', 'success');
-  }
-
-  private pushAlertFromSnapshot(snap: TelemetrySnapshot, message: string): void {
-    const topic: MqttAlertEvent['topic'] =
-      snap.fogClass === 2
-        ? 'civilea/cloud/alerts'
-        : snap.fogClass === 3
-          ? 'civilea/cloud/maintenance'
-          : 'civilea/cloud/telemetry';
-    const qos = snap.fogClass === 2 ? 2 : snap.fogClass === 0 ? 0 : 1;
-
-    this.alerts.update((list) => [
-      {
-        id: `evt-${Date.now()}-${Math.floor(Math.random() * 100)}`,
-        timestamp: new Date().toISOString(),
-        topic,
-        qos,
-        fogClass: snap.fogClass,
-        stationId: snap.stationId,
-        message,
-        payloadSummary: `Crest clearance ${snap.distanceCm} cm · Outflow ${snap.flowRateLMin} L/min · Anomaly index ${snap.edgeAiScore}`,
-      },
-      ...list.slice(0, 29),
-    ]);
+    this.isSavingConfig.set(true);
+    this.http
+      .patch<any>(`${RENDER_API_BASE}/station/0`, {
+        station_name: nextConfig.stationName,
+        critical_clearance_cm: nextConfig.criticalClearanceCm,
+        warning_clearance_cm: nextConfig.warningClearanceCm,
+        edge_anomaly_threshold: nextConfig.edgeAnomalyThreshold,
+        heartbeat_sec: nextConfig.heartbeatSeconds,
+        auto_valve_on_class2: nextConfig.autoValveTriggerClass2,
+      })
+      .subscribe({
+        next: (res) => {
+          this.isSavingConfig.set(false);
+          this.toast.show(
+            res?.persisted
+              ? 'Station alert limits saved to archive.'
+              : 'Station alert limits applied locally.',
+            'success',
+          );
+          this.fetchLiveDashboard(true);
+          this.fetchEvents();
+        },
+        error: () => {
+          this.isSavingConfig.set(false);
+          this.toast.show('Could not persist limits to cloud — applied locally.', 'warning');
+        },
+      });
   }
 }

@@ -170,6 +170,26 @@ CREATE TABLE IF NOT EXISTS fact_operator_actions (
 CREATE INDEX IF NOT EXISTS idx_fact_actions_station_time
     ON fact_operator_actions (station_id, created_at DESC);
 
+-- Persisted Station Event & Notification Bell Log
+CREATE TABLE IF NOT EXISTS fact_notifications (
+    event_id                    BIGSERIAL PRIMARY KEY,
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    station_id                  TEXT NOT NULL REFERENCES dim_station(station_id) ON DELETE CASCADE,
+    telemetry_id                BIGINT REFERENCES fact_telemetry(telemetry_id) ON DELETE SET NULL,
+    action_id                   BIGINT REFERENCES fact_operator_actions(action_id) ON DELETE SET NULL,
+    fog_class_id                SMALLINT NOT NULL DEFAULT 0 REFERENCES dim_risk_class(fog_class_id),
+    category                    TEXT NOT NULL DEFAULT 'telemetry'
+                                CHECK (category IN ('telemetry', 'alert', 'maintenance', 'action', 'config')),
+    severity                    SMALLINT NOT NULL DEFAULT 0 CHECK (severity IN (0, 1, 2)),
+    message                     TEXT NOT NULL,
+    detail                      TEXT NOT NULL DEFAULT '',
+    is_read                     BOOLEAN NOT NULL DEFAULT FALSE,
+    read_at                     TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_fact_notifications_station_time
+    ON fact_notifications (station_id, created_at DESC);
+
 -- ----------------------------------------------------------------------------
 -- 3. SEED DATA FOR CIVILEA STATION 0 & 6 SENSORS
 -- ----------------------------------------------------------------------------
@@ -282,7 +302,11 @@ SELECT
     w.rain_probability_pct,
     w.precip_next_6h_mm,
     w.temperature_c,
-    w.humidity_pct
+    w.humidity_pct,
+    s.edge_anomaly_threshold,
+    s.heartbeat_sec,
+    s.auto_valve_on_class2,
+    t.ai_anomaly_alert
 FROM dim_station s
 LEFT JOIN LATERAL (
     SELECT * FROM fact_telemetry ft

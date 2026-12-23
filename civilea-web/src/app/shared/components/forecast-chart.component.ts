@@ -11,12 +11,14 @@ interface AccuracyDivider {
   summary: string;
 }
 
+export type CurveViewMode = 'compare' | 'original' | 'weather';
+
 @Component({
   selector: 'app-forecast-chart',
   standalone: true,
   template: `
     <div class="w-full">
-      <!-- Optional Header + Legend -->
+      <!-- Header + Interactive Curve Mode Switcher (Original vs. With Weather vs. Compare Both) -->
       @if (title() || secondaryValues().length) {
         <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -27,16 +29,66 @@ interface AccuracyDivider {
               <p class="mt-0.5 text-xs" style="color: var(--text-muted);">{{ subtitle() }}</p>
             }
           </div>
+
           @if (secondaryValues().length) {
-            <div class="flex items-center gap-3.5 text-xs" style="color: var(--text-secondary);">
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block w-3.5 border-t-2 border-dashed" style="border-color: var(--chart-line-ai);"></span>
-                {{ primaryLegend() }}
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <!-- Calm live difference pill so operators immediately know whether rainfall curved the forecast -->
+              <span
+                class="rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                [style.backgroundColor]="hasWeatherShift() ? 'var(--accent-grenadine-soft)' : 'var(--bg-surface-alt)'"
+                [style.borderColor]="hasWeatherShift() ? 'var(--accent-grenadine)' : 'var(--border-subtle)'"
+                [style.color]="hasWeatherShift() ? 'var(--accent-grenadine)' : 'var(--text-muted)'"
+              >
+                @if (hasWeatherShift()) {
+                  Weather shift {{ signedPeakShift() }} {{ unit() }}
+                } @else {
+                  Dry sky · matches original
+                }
               </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="inline-block h-0.5 w-3.5 rounded-full" [style.backgroundColor]="secondaryColor()"></span>
-                {{ secondaryLegend() }}
-              </span>
+
+              <!-- 3-Way Curve Selector -->
+              <div
+                class="inline-flex items-center rounded-md border p-0.5 text-[11px]"
+                style="background-color: var(--bg-surface-alt); border-color: var(--border-subtle);"
+                role="group"
+                aria-label="Forecast curve view"
+              >
+                <button
+                  type="button"
+                  (click)="viewMode.set('compare')"
+                  class="cursor-pointer rounded px-2 py-0.5 font-medium transition-colors"
+                  [style.backgroundColor]="viewMode() === 'compare' ? 'var(--accent-primary)' : 'transparent'"
+                  [style.color]="viewMode() === 'compare' ? '#FFFFFF' : 'var(--text-secondary)'"
+                >
+                  Compare
+                </button>
+                <button
+                  type="button"
+                  (click)="viewMode.set('original')"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 font-medium transition-colors"
+                  [style.backgroundColor]="viewMode() === 'original' ? 'var(--rail-bg)' : 'transparent'"
+                  [style.color]="viewMode() === 'original' ? '#FFFFFF' : 'var(--text-secondary)'"
+                >
+                  <span
+                    class="inline-block w-2.5 border-t-2 border-dashed"
+                    [style.borderColor]="viewMode() === 'original' ? '#FFFFFF' : 'var(--chart-line-ai)'"
+                  ></span>
+                  {{ primaryLegend() }}
+                </button>
+                <button
+                  type="button"
+                  (click)="viewMode.set('weather')"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 font-medium transition-colors"
+                  [style.backgroundColor]="viewMode() === 'weather' ? secondaryColor() : 'transparent'"
+                  [style.color]="viewMode() === 'weather' ? '#FFFFFF' : 'var(--text-secondary)'"
+                >
+                  <span
+                    class="inline-block h-0.5 w-2.5 rounded-full"
+                    [style.backgroundColor]="viewMode() === 'weather' ? '#FFFFFF' : secondaryColor()"
+                  ></span>
+                  {{ secondaryLegend() }}
+                </button>
+              </div>
             </div>
           }
         </div>
@@ -128,23 +180,35 @@ interface AccuracyDivider {
 
           <!-- Expanding Uncertainty Band -->
           @if (bandPolygon()) {
-            <polygon [attr.points]="bandPolygon()" [attr.fill]="bandFill()" pointer-events="none" />
+            <polygon [attr.points]="bandPolygon()" [attr.fill]="activeBandFill()" pointer-events="none" />
           }
 
-          <!-- Baseline Sensor Trend Curve -->
-          <polyline
-            fill="none"
-            [attr.stroke]="secondaryValues().length ? 'var(--chart-line-ai)' : lineColor()"
-            [attr.stroke-width]="secondaryValues().length ? '1.7' : '2.3'"
-            [attr.stroke-dasharray]="secondaryValues().length ? '5 4' : null"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            [attr.points]="primaryLinePoints()"
-            pointer-events="none"
-          />
+          <!-- Shaded Rainfall Impact Ribbon between Original & With-Weather Curves (Compare mode when shifted) -->
+          @if (viewMode() === 'compare' && hasWeatherShift() && deltaRibbonPolygon()) {
+            <polygon
+              [attr.points]="deltaRibbonPolygon()"
+              fill="var(--accent-grenadine)"
+              opacity="0.14"
+              pointer-events="none"
+            />
+          }
 
-          <!-- Rainfall-Adjusted Operational Curve -->
-          @if (secondaryLinePoints()) {
+          <!-- Original Sensor-Only Curve (shown in Compare & Original modes) -->
+          @if (showOriginal()) {
+            <polyline
+              fill="none"
+              [attr.stroke]="viewMode() === 'original' ? 'var(--accent-primary)' : 'var(--chart-line-ai)'"
+              [attr.stroke-width]="viewMode() === 'original' ? '2.5' : '1.9'"
+              [attr.stroke-dasharray]="secondaryValues().length && viewMode() === 'compare' ? '5 4' : null"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              [attr.points]="primaryLinePoints()"
+              pointer-events="none"
+            />
+          }
+
+          <!-- Rainfall-Adjusted Operational Curve (shown in Compare & Weather modes) -->
+          @if (showWeather() && secondaryLinePoints()) {
             <polyline
               fill="none"
               [attr.stroke]="secondaryColor()"
@@ -156,7 +220,7 @@ interface AccuracyDivider {
             />
           }
 
-          <!-- Vertical Hover Crosshair (shown when hovering data points away from divider) -->
+          <!-- Vertical Hover Crosshair -->
           @if (hoveredPoint(); as hp) {
             @if (hoveredDividerIndex() === null) {
               <line
@@ -175,18 +239,18 @@ interface AccuracyDivider {
           <!-- Data Nodes & Real Local Clock X-Axis Labels -->
           @for (pt of points(); track pt.index; let idx = $index) {
             <g pointer-events="none">
-              @if (hoveredIndex() === idx || points().length <= 8) {
+              @if (showOriginal() && (hoveredIndex() === idx || (viewMode() === 'original' && pt.isTick) || points().length <= 8)) {
                 <circle
                   [attr.cx]="pt.x"
                   [attr.cy]="pt.y"
-                  [attr.r]="hoveredIndex() === idx ? 4.2 : 2.8"
-                  [attr.fill]="secondaryValues().length ? 'var(--chart-line-ai)' : lineColor()"
+                  [attr.r]="hoveredIndex() === idx ? 4.4 : 2.8"
+                  [attr.fill]="viewMode() === 'original' ? 'var(--accent-primary)' : 'var(--chart-line-ai)'"
                   stroke="var(--bg-surface)"
                   stroke-width="1.5"
                 />
               }
 
-              @if (pt.y2 !== null && (hoveredIndex() === idx || pt.isTick)) {
+              @if (showWeather() && pt.y2 !== null && (hoveredIndex() === idx || pt.isTick)) {
                 <circle
                   [attr.cx]="pt.x"
                   [attr.cy]="pt.y2"
@@ -269,8 +333,10 @@ interface AccuracyDivider {
               {{ hp.clockLabel }}
             </span>
             <div class="flex items-center gap-3.5 truncate">
-              <span>{{ primaryLegend() }}: <strong>{{ hp.val }} {{ unit() }}</strong></span>
-              @if (hp.val2 !== null) {
+              @if (showOriginal()) {
+                <span>{{ primaryLegend() }}: <strong>{{ hp.val }} {{ unit() }}</strong></span>
+              }
+              @if (showWeather() && hp.val2 !== null) {
                 <span>
                   {{ secondaryLegend() }}:
                   <strong [style.color]="secondaryColor()">{{ hp.val2 }} {{ unit() }}</strong>
@@ -288,7 +354,9 @@ interface AccuracyDivider {
               }
             </div>
           } @else {
-            <span style="color: var(--text-muted);">Hover the curve for hourly readings</span>
+            <span style="color: var(--text-muted);">
+              {{ viewMode() === 'original' ? 'Showing original sensor-only forecast (no weather adjustment)' : 'Hover the curve for hourly readings' }}
+            </span>
             <span class="hidden text-[11px] sm:inline" style="color: var(--text-muted);">
               Hover vertical dividers for forecast accuracy
             </span>
@@ -305,10 +373,12 @@ export class ForecastChartComponent {
   readonly steps = input.required<string[]>();
   readonly values = input.required<number[]>();
   readonly secondaryValues = input<number[]>([]);
-  readonly primaryLegend = input<string>('Sensor Trend');
-  readonly secondaryLegend = input<string>('With Rainfall');
+  readonly primaryLegend = input<string>('Original');
+  readonly secondaryLegend = input<string>('With Weather');
   readonly lower = input<number[]>([]);
   readonly upper = input<number[]>([]);
+  readonly pureLower = input<number[]>([]);
+  readonly pureUpper = input<number[]>([]);
   readonly unit = input<string>('');
   readonly minVal = input<number | null>(null);
   readonly maxVal = input<number | null>(null);
@@ -319,8 +389,49 @@ export class ForecastChartComponent {
   readonly bandFill = input<string>('var(--chart-band)');
   readonly showConfidenceZones = input<boolean>(true);
 
+  readonly viewMode = signal<CurveViewMode>('compare');
   readonly hoveredIndex = signal<number | null>(null);
   readonly hoveredDividerIndex = signal<number | null>(null);
+
+  readonly showOriginal = computed(() => !this.secondaryValues().length || this.viewMode() !== 'weather');
+  readonly showWeather = computed(() => this.secondaryValues().length > 0 && this.viewMode() !== 'original');
+
+  readonly activeLower = computed(() => {
+    if (this.viewMode() === 'original' && this.pureLower().length === this.values().length) {
+      return this.pureLower();
+    }
+    return this.lower();
+  });
+
+  readonly activeUpper = computed(() => {
+    if (this.viewMode() === 'original' && this.pureUpper().length === this.values().length) {
+      return this.pureUpper();
+    }
+    return this.upper();
+  });
+
+  readonly activeBandFill = computed(() =>
+    this.viewMode() === 'original' ? 'var(--chart-band)' : this.bandFill(),
+  );
+
+  readonly peakWeatherDelta = computed(() => {
+    const p = this.values();
+    const s = this.secondaryValues();
+    if (!p.length || s.length !== p.length) return 0;
+    let peak = 0;
+    for (let i = 0; i < p.length; i++) {
+      const diff = Number((s[i] - p[i]).toFixed(2));
+      if (Math.abs(diff) > Math.abs(peak)) peak = diff;
+    }
+    return peak;
+  });
+
+  readonly hasWeatherShift = computed(() => Math.abs(this.peakWeatherDelta()) >= 0.05);
+
+  readonly signedPeakShift = computed(() => {
+    const d = this.peakWeatherDelta();
+    return `${d > 0 ? '+' : ''}${d.toFixed(1)}`;
+  });
 
   onSvgPointerMove(ev: MouseEvent): void {
     const svg = ev.currentTarget as SVGSVGElement | null;
@@ -335,11 +446,10 @@ export class ForecastChartComponent {
       return;
     }
 
-    // Check if pointer is hovering directly on one of the minimal vertical accuracy divider bars
     const divs = this.dividers();
     let hitDiv: number | null = null;
     if (this.showConfidenceZones() && divs.length) {
-      let bestDivDist = 9.5; // comfortable ±9.5 SVG px grab zone around each divider line
+      let bestDivDist = 9.5;
       for (let i = 0; i < divs.length; i++) {
         const d = Math.abs(divs[i].x - svgX);
         if (d < bestDivDist) {
@@ -375,8 +485,8 @@ export class ForecastChartComponent {
     const all = [
       ...this.values(),
       ...this.secondaryValues(),
-      ...this.lower(),
-      ...this.upper(),
+      ...this.activeLower(),
+      ...this.activeUpper(),
     ].filter((n) => Number.isFinite(n));
     if (!all.length) return { min: 0, max: 40 };
     const rawMin = Math.min(...all);
@@ -414,8 +524,8 @@ export class ForecastChartComponent {
   readonly points = computed(() => {
     const vals = this.values();
     const sec = this.secondaryValues();
-    const lo = this.lower();
-    const hi = this.upper();
+    const lo = this.activeLower();
+    const hi = this.activeUpper();
     const st = this.steps();
     const n = vals.length;
     const denom = Math.max(1, n - 1);
@@ -521,9 +631,17 @@ export class ForecastChartComponent {
     return pts.map((p) => `${p.x},${p.y2}`).join(' ');
   });
 
+  readonly deltaRibbonPolygon = computed(() => {
+    const pts = this.points();
+    if (!pts.length || pts[0].y2 === null) return '';
+    const orig = pts.map((p) => `${p.x},${p.y}`);
+    const weatherRev = [...pts].reverse().map((p) => `${p.x},${p.y2}`);
+    return [...orig, ...weatherRev].join(' ');
+  });
+
   readonly bandPolygon = computed(() => {
-    const lo = this.lower();
-    const hi = this.upper();
+    const lo = this.activeLower();
+    const hi = this.activeUpper();
     const pts = this.points();
     if (lo.length !== pts.length || hi.length !== pts.length || !pts.length) return '';
     const top = pts.map((p, i) => `${p.x},${this.mapY(hi[i])}`);

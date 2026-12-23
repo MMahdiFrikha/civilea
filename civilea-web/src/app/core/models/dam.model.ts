@@ -123,15 +123,31 @@ export interface OperatorAction {
   completed: boolean;
 }
 
+export interface PersistedOperatorAction {
+  actionId: number;
+  createdAt: string;
+  stationId: string;
+  triggerSource: 'telemetry' | 'forecast' | 'sensor_fault' | 'weather' | 'manual';
+  actionType: string;
+  commandedValvePct: number | null;
+  status: 'pending' | 'dispatched' | 'completed' | 'dismissed';
+  operatorNote: string | null;
+}
+
+export type ReplaySource = 'archive' | 'drill';
+
 export interface MqttAlertEvent {
   id: string;
+  eventId?: number;
   timestamp: string;
   topic: 'civilea/cloud/telemetry' | 'civilea/cloud/alerts' | 'civilea/cloud/maintenance';
+  category?: 'telemetry' | 'alert' | 'maintenance' | 'action' | 'config';
   qos: MqttQos;
   fogClass: FogClass;
   message: string;
   stationId: string;
   payloadSummary: string;
+  isRead?: boolean;
 }
 
 export interface SensorCalibrationPatch {
