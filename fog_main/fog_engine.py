@@ -1,4 +1,4 @@
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 import json
 import math
@@ -71,11 +71,46 @@ CLOUD_TOPIC_ALERTS = "civilea/cloud/alerts"
 CLOUD_TOPIC_MAINT = "civilea/cloud/maintenance"
 
 RENDER_API_URL = os.getenv("RENDER_API_URL", "https://dam-monitor-fg5p.onrender.com/predict")
+# Fixed-interval time-bucket cadence for Cloud 36-step forecasting (60s bench default; set 3600 for 1h field mode)
+# Decouples irregular event-driven anomaly bursts from uniform-horizon forecasting!
+FORECAST_BUCKET_SEC = max(10, int(os.getenv("FORECAST_BUCKET_SEC", "60")))
 
-# 36-step rolling buffer for 7-feature states (36 * 7 = 252 values)
-telemetry_sequence_buffer = deque(maxlen=36)
+# Time-bucketed 36-step rolling table: bucket_id -> 7-feature vector (guarantees uniform step spacing)
+forecast_time_buckets: "OrderedDict[int, list[float]]" = OrderedDict()
 recent_rain_buffer = deque(maxlen=6)
 recent_raw_6 = deque(maxlen=6)  # 6-step raw window [dist, rain, flow, soil, tds] for M6 47-dim Sequence NN & multi-scale stats
+
+
+def _upsert_time_bucket(now_ts: float, vec7: list[float]) -> tuple[list[list[float]], int, bool]:
+    """Insert or coalesce a clean reading into fixed FORECAST_BUCKET_SEC time buckets.
+    - Multiple burst packets arriving inside the same bucket overwrite that bucket (zero time compression).
+    - Short gaps (1..6 missed buckets) are linearly interpolated so every step in the 36-step window
+      represents an exact uniform FORECAST_BUCKET_SEC interval.
+    """
+    bucket_id = int(now_ts // FORECAST_BUCKET_SEC)
+    coalesced = bucket_id in forecast_time_buckets
+
+    if forecast_time_buckets and not coalesced:
+        last_bid = next(reversed(forecast_time_buckets))
+        gap = bucket_id - last_bid
+        if 1 < gap <= 6:
+            prev_vec = forecast_time_buckets[last_bid]
+            for k in range(1, gap):
+                alpha = k / float(gap)
+                interp = [round(prev_vec[j] + alpha * (vec7[j] - prev_vec[j]), 4) for j in range(7)]
+                forecast_time_buckets[last_bid + k] = interp
+
+    forecast_time_buckets[bucket_id] = vec7
+    while len(forecast_time_buckets) > 36:
+        forecast_time_buckets.popitem(last=False)
+
+    ordered = list(forecast_time_buckets.values())
+    buf_len = len(ordered)
+    if buf_len < 36:
+        padded_36 = [ordered[0]] * (36 - buf_len) + ordered
+    else:
+        padded_36 = ordered[-36:]
+    return padded_36, buf_len, coalesced
 
 
 def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud_client):
@@ -162,6 +197,10 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud
         prediction = 3 if ood_triggered else int(np.argmax(p_ens))
         inf_ms = (time.perf_counter() - t_inf) * 1000.0
 
+        # Prevent Class 3 hardware faults from poisoning the 6-step sequence window (enables instant recovery once sensor is fixed)
+        if prediction == 3 and len(recent_raw_6) > 0:
+            recent_raw_6.pop()
+
         alerts = record.get("alerts", {})
         overflow_flag = bool(alerts.get("overflow", False))
         anomaly_flag = bool(alerts.get("ai_anomaly", False))
@@ -201,33 +240,64 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud
                 float(tank_fullness),
                 float(rain_rolling_sum_6),
             ]
-            telemetry_sequence_buffer.append(feature_vector_7)
-            print(f"[BUFFER] Clean reading cached ({len(telemetry_sequence_buffer)}/36)")
+            padded_36, buf_len, was_coalesced = _upsert_time_bucket(now_utc.timestamp(), feature_vector_7)
+            print(
+                f"[BUFFER] Time-bucketed ({FORECAST_BUCKET_SEC}s/step): {buf_len}/36 buckets"
+                f"{' [coalesced burst in active bucket]' if was_coalesced else ''}"
+            )
 
-            if len(telemetry_sequence_buffer) == 36:
-                flat_252 = [val for step in telemetry_sequence_buffer for val in step]
-                render_payload = {
-                    "sequence": flat_252,
-                    "layer2_risk": prediction,
-                    "station_id": "0",  # Mapped to Barrage Beni M'Tir Station 0 in dim_station
-                    "edge_ai_score": float(record["edge_ai_score"]),
-                    "overflow_alert": overflow_flag,
-                    "ai_anomaly_alert": anomaly_flag,
-                }
-                try:
-                    t_render = time.perf_counter()
-                    res = http_session.post(RENDER_API_URL, json=render_payload, timeout=60)
-                    render_ms = (time.perf_counter() - t_render) * 1000.0
-                    if res.status_code == 200:
-                        print(f"[RENDER SUCCESS] ({render_ms:.1f}ms)", res.json())
-                    else:
-                        print(f"[RENDER ERROR {res.status_code}] ({render_ms:.1f}ms): {res.text}")
-                except requests.exceptions.Timeout:
-                    print("[RENDER TIMEOUT] Cold start in progress.")
-                except Exception as req_err:
-                    print(f"[RENDER NETWORK ERROR]: {req_err}")
+            flat_252 = [val for step in padded_36 for val in step]
+            render_payload = {
+                "sequence": flat_252,
+                "layer2_risk": prediction,
+                "station_id": "0",  # Mapped to Barrage Beni M'Tir Station 0 in dim_station
+                "edge_ai_score": float(record["edge_ai_score"]),
+                "overflow_alert": overflow_flag,
+                "ai_anomaly_alert": anomaly_flag,
+                "step_interval_sec": FORECAST_BUCKET_SEC,
+            }
+            try:
+                t_render = time.perf_counter()
+                res = http_session.post(RENDER_API_URL, json=render_payload, timeout=60)
+                render_ms = (time.perf_counter() - t_render) * 1000.0
+                if res.status_code == 200:
+                    print(f"[RENDER SUCCESS] ({render_ms:.1f}ms, buf={buf_len}/36)", res.json())
+                else:
+                    print(f"[RENDER ERROR {res.status_code}] ({render_ms:.1f}ms): {res.text}")
+            except requests.exceptions.Timeout:
+                print("[RENDER TIMEOUT] Cold start in progress.")
+            except Exception as req_err:
+                print(f"[RENDER NETWORK ERROR]: {req_err}")
         else:
-            print("[GATEKEEPER] Class 3 Fault isolated — skipped Cloud 36-step buffer.")
+            print("[GATEKEEPER] Class 3 Fault isolated — excluded from clean 36-step buffer; logging fault to Render.")
+            # Forward Class 3 fault to Render so Supabase logs telemetry + maintenance alert while Cloud skips ML forecast
+            fault_vec_7 = [
+                float(record["flow_rate_l_min"]),
+                float(record["distance_cm"]),
+                float(record["rain_raw"]),
+                float(record["soil_raw"]),
+                float(record["tds_voltage"]),
+                0.0 if is_dist_timeout else max(0.0, 40.0 - float(record["distance_cm"])),
+                float(sum(recent_rain_buffer)) if recent_rain_buffer else float(max(0.0, record["rain_raw"])),
+            ]
+            fault_payload = {
+                "sequence": fault_vec_7 * 36,
+                "layer2_risk": 3,
+                "station_id": "0",
+                "edge_ai_score": float(record["edge_ai_score"]),
+                "overflow_alert": overflow_flag,
+                "ai_anomaly_alert": anomaly_flag,
+            }
+            try:
+                t_render = time.perf_counter()
+                res = http_session.post(RENDER_API_URL, json=fault_payload, timeout=60)
+                render_ms = (time.perf_counter() - t_render) * 1000.0
+                if res.status_code == 200:
+                    print(f"[RENDER FAULT LOGGED] ({render_ms:.1f}ms)", res.json())
+                else:
+                    print(f"[RENDER FAULT ERROR {res.status_code}] ({render_ms:.1f}ms): {res.text}")
+            except Exception as req_err:
+                print(f"[RENDER FAULT NETWORK ERROR]: {req_err}")
 
         # -----------------------------------------------------------------
         # CLOUD MQTT GATEWAY PUBLISHING (QoS-Tiered HiveMQ)

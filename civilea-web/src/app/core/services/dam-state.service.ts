@@ -8,6 +8,7 @@ import {
   ConfidenceZone,
   FogClass,
   ForecastHorizon,
+  HistoricalAnalyticsResponse,
   MqttAlertEvent,
   OperatorAction,
   PersistedOperatorAction,
@@ -97,13 +98,35 @@ function parseNumericArray(val: unknown): number[] {
 }
 
 function soilRawToPct(raw: number): number {
-  const pct = ((2700 - raw) / (2700 - 850)) * 100;
-  return Math.round(Math.max(5, Math.min(100, pct)));
+  // Matches calibrated ESP32 capacitive soil range: 4050 = dry air (0%), 2250 or below = saturated water (100%)
+  const pct = ((4050 - raw) / (4050 - 2250)) * 100;
+  return Math.round(Math.max(0, Math.min(100, pct)));
 }
 
-function formatClockHour(anchor: Date, offsetHours: number): string {
-  const dt = new Date(anchor.getTime() + offsetHours * 3_600_000);
-  return `${String(dt.getHours()).padStart(2, '0')}:00`;
+function formatHorizonStepTick(anchor: Date, stepIndex1Based: number, stepIntervalSec: number): string {
+  const dt = new Date(anchor.getTime() + stepIndex1Based * stepIntervalSec * 1000);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  if (stepIntervalSec >= 3600) {
+    return `${hh}:00`;
+  }
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function describeHorizonCadence(horizonSteps: number, stepIntervalSec: number): { horizonLabel: string; cadenceBadge: string } {
+  if (stepIntervalSec >= 3600) {
+    const hrs = Math.round((horizonSteps * stepIntervalSec) / 3600);
+    return {
+      horizonLabel: `Next ${hrs} Hours`,
+      cadenceBadge: '1h Uniform Buckets',
+    };
+  }
+  const mins = Math.max(1, Math.round((horizonSteps * stepIntervalSec) / 60));
+  const stepMin = Math.max(1, Math.round(stepIntervalSec / 60));
+  return {
+    horizonLabel: `Next ${mins} Min (${horizonSteps} Time Buckets)`,
+    cadenceBadge: `${stepMin}-min Time Buckets`,
+  };
 }
 
 @Injectable({ providedIn: 'root' })
@@ -148,6 +171,11 @@ export class DamStateService {
   /** Raw live payload from GET https://dam-monitor-fg5p.onrender.com/dashboard/latest */
   readonly liveBackendState = signal<any | null>(null);
   readonly isSyncingLive = signal(false);
+
+  /** Full archived telemetry & expert analytics hydrated from GET /analytics/history */
+  readonly historicalAnalytics = signal<HistoricalAnalyticsResponse | null>(null);
+  readonly isLoadingHistory = signal(false);
+  readonly historyRange = signal<'all' | '24h' | '7d' | '30d'>('all');
 
   /** Live Render / Supabase / MCP diagnostics */
   readonly backendHealth = signal<BackendHealthSnapshot>({
@@ -353,23 +381,41 @@ export class DamStateService {
 
   readonly rainStatusLabel = computed(() => {
     const raw = this.telemetry().rainRaw;
-    if (raw > 3400 || raw === 0) return 'Dry';
-    if (raw > 2200) return 'Light Rain';
-    if (raw > 1100) return 'Heavy Rain';
+    // Matches red resistive rain strip & master Segura scale: 0 = dry, rising when wet
+    if (raw < 200) return 'Dry';
+    if (raw < 1100) return 'Light Rain';
+    if (raw < 2200) return 'Heavy Rain';
     return 'Torrential';
+  });
+
+  readonly rainIntensityPct = computed(() => {
+    const raw = this.telemetry().rainRaw;
+    return Math.round(Math.max(0, Math.min(100, (raw / 2600) * 100)));
   });
 
   readonly fillPercentage = computed(() => {
     const dist = this.telemetry().distanceCm;
     if (dist < 0 || this.faultInjected()) return 55;
     const fill = ((40 - dist) / 40) * 100;
-    return Math.round(Math.max(4, Math.min(98, fill)));
+    return Math.round(Math.max(0, Math.min(100, fill)));
   });
 
   /** Equivalent Barrage Beni M'Tir storage volume (73.0 million m³ capacity) */
   readonly beniMtirVolumeMm3 = computed(() =>
     Number(((this.fillPercentage() / 100) * 73.0).toFixed(1)),
   );
+
+  /** Dynamic operator-friendly reason when Fog M6 isolates a Class 3 fault and pauses forecasting */
+  readonly faultPauseReason = computed<string>(() => {
+    const snap = this.telemetry();
+    if (this.faultInjected() || snap.distanceCm < 0) {
+      return 'Crest ultrasonic echo signal lost (-1.0 cm). Inspect level sensor; physical overflow switch remains active.';
+    }
+    if (snap.tdsVoltage <= 0.08) {
+      return 'Water quality (TDS) electrode disconnected (0.00 V). Inspect probe wiring; physical overflow switch remains active.';
+    }
+    return 'Cross-sensor physics mismatch isolated (Open-Set OOD — e.g. heavy rain on bone-dry soil). Verify conflicting instruments before resuming forecasts.';
+  });
 
   /** Full 24-step Dual-Curve Forecast (Pure AI + SCS Weather-Fused + 4 Confidence Zones) */
   readonly forecast = computed<ForecastHorizon>(() => {
@@ -380,7 +426,12 @@ export class DamStateService {
 
     const anchorNow = new Date();
     const n = 24;
-    const steps = Array.from({ length: n }, (_, i) => formatClockHour(anchorNow, i + 1));
+    const stepIntervalSec =
+      this.dataMode() === 'live' && live && !this.faultInjected()
+        ? Math.max(10, Number(live.forecast_step_interval_sec ?? 3600))
+        : 3600;
+    const { horizonLabel, cadenceBadge } = describeHorizonCadence(n, stepIntervalSec);
+    const steps = Array.from({ length: n }, (_, i) => formatHorizonStepTick(anchorNow, i + 1, stepIntervalSec));
 
     // 1. LIVE RENDER v3.2 PATH (always extended cleanly to a complete 24-hour outlook)
     if (this.dataMode() === 'live' && live && !this.faultInjected()) {
@@ -461,6 +512,9 @@ export class DamStateService {
 
         return {
           horizonSteps: n,
+          stepIntervalSec,
+          horizonLabel,
+          cadenceBadge,
           steps,
           distanceCm: distAi,
           distanceLower:
@@ -556,7 +610,7 @@ export class DamStateService {
     const probScalar = ov.enabled ? ov.rainProbabilityPct : w.rainProbabilityPct;
     const tempC = ov.enabled ? ov.temperatureC : w.temperatureC;
 
-    const soilSatRatio = Math.max(0, Math.min(1, (3800 - snap.soilRaw) / (3800 - 850)));
+    const soilSatRatio = Math.max(0, Math.min(1, (4050 - snap.soilRaw) / (4050 - 2250)));
     const runoffCoeff = Number((0.25 + 0.65 * soilSatRatio).toFixed(3));
 
     const hourlyPrecip: number[] = STORM_WEIGHTS_6H.map((wt) => p6 * wt);
@@ -604,6 +658,9 @@ export class DamStateService {
 
     return {
       horizonSteps: n,
+      stepIntervalSec,
+      horizonLabel,
+      cadenceBadge,
       steps,
       distanceCm: distAi,
       distanceLower: distLo,
@@ -811,7 +868,7 @@ export class DamStateService {
         locationLabel: 'Right Abutment Met Mast',
         lngLat: [8.74305, 36.74672],
         reading: `${this.rainStatusLabel()} (${snap.rainRaw})`,
-        status: snap.rainRaw > 0 && snap.rainRaw < 1200 ? 'warning' : 'healthy',
+        status: snap.rainRaw >= 1100 ? 'warning' : 'healthy',
         note: 'Detects active rainfall intensity on the dam crest',
         rangeMin: 0,
         rangeMax: 4095,
@@ -1097,7 +1154,7 @@ export class DamStateService {
           this.toast.show(
             ov.enabled
               ? `Storm scenario applied (${ov.precipNext6hMm} mm/6h — test only, live data unchanged).`
-              : 'Live reservoir telemetry and 24-hour forecast updated.',
+              : 'Live reservoir telemetry and 24-step forecast updated.',
             'success',
           );
         }
@@ -1528,6 +1585,31 @@ export class DamStateService {
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
+    });
+  }
+
+  fetchHistoricalAnalytics(range: 'all' | '24h' | '7d' | '30d' = this.historyRange(), silent = true): void {
+    this.historyRange.set(range);
+    this.isLoadingHistory.set(true);
+    const params = new HttpParams()
+      .set('station_id', '0')
+      .set('range', range)
+      .set('limit', '2000');
+
+    this.http.get<HistoricalAnalyticsResponse>(`${RENDER_API_BASE}/analytics/history`, { params }).subscribe({
+      next: (res) => {
+        this.historicalAnalytics.set(res);
+        this.isLoadingHistory.set(false);
+        if (!silent) {
+          this.toast.show(`Loaded ${res.total_records} archived telemetry observations.`, 'success');
+        }
+      },
+      error: () => {
+        this.isLoadingHistory.set(false);
+        if (!silent) {
+          this.toast.show('Historical analytics service is updating — please retry shortly.', 'warning');
+        }
+      },
     });
   }
 

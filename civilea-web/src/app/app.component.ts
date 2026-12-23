@@ -8,7 +8,7 @@ import { McpCopilotComponent } from './shared/components/mcp-copilot.component';
 import { NavbarComponent } from './shared/components/navbar.component';
 import { ToastContainerComponent } from './shared/components/toast-container.component';
 
-type NavIconId = 'overview' | 'forecasts' | 'operations' | 'actions' | 'logs';
+type NavIconId = 'overview' | 'forecasts' | 'history' | 'operations' | 'actions' | 'logs';
 
 @Component({
   selector: 'app-root',
@@ -102,6 +102,12 @@ type NavIconId = 'overview' | 'forecasts' | 'operations' | 'actions' | 'logs';
                       <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M3 17l6-6 4 4 8-8" />
                         <path d="M17 7h4v4" />
+                      </svg>
+                    }
+                    @case ('history') {
+                      <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+                        <path d="M22 12A10 10 0 0 0 12 2v10z" />
                       </svg>
                     }
                     @case ('operations') {
@@ -215,6 +221,7 @@ export class AppComponent {
   readonly navItems: { path: string; icon: NavIconId; label: string }[] = [
     { path: '/overview', icon: 'overview', label: 'Site Overview' },
     { path: '/analytics', icon: 'forecasts', label: 'Forecasts' },
+    { path: '/history', icon: 'history', label: 'Historical Analytics' },
     { path: '/operations', icon: 'operations', label: 'Operations' },
     { path: '/actions', icon: 'actions', label: 'Operator Actions' },
     { path: '/logs', icon: 'logs', label: 'Logs & Replay' },

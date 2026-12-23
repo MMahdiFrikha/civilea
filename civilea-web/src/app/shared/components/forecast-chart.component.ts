@@ -355,7 +355,7 @@ export type CurveViewMode = 'compare' | 'original' | 'weather';
             </div>
           } @else {
             <span style="color: var(--text-muted);">
-              {{ viewMode() === 'original' ? 'Showing original sensor-only forecast (no weather adjustment)' : 'Hover the curve for hourly readings' }}
+              {{ viewMode() === 'original' ? 'Showing original sensor-only forecast (no weather adjustment)' : 'Hover the curve to inspect forecast steps' }}
             </span>
             <span class="hidden text-[11px] sm:inline" style="color: var(--text-muted);">
               Hover vertical dividers for forecast accuracy

@@ -164,6 +164,17 @@ import { McpService } from '../../core/services/mcp.service';
           </div>
 
           <div class="flex items-center gap-1.5">
+            @if (mcp.messages().length > 1) {
+              <button
+                type="button"
+                (click)="mcp.clearHistory()"
+                class="cursor-pointer rounded-md border px-2 py-0.5 text-[11px]"
+                style="border-color: var(--rail-border); color: var(--rail-fg);"
+                title="Clear conversation"
+              >
+                Clear
+              </button>
+            }
             <button
               type="button"
               (click)="wideMode.update(v => !v)"
@@ -241,7 +252,7 @@ import { McpService } from '../../core/services/mcp.service';
                         <div class="min-w-0">
                           <div class="truncate text-[11px]" style="color: var(--text-muted);">{{ row.label }}</div>
                           <div
-                            class="truncate text-xs font-semibold tabular-nums"
+                            class="text-xs leading-snug font-semibold tabular-nums"
                             [style.color]="
                               row.tone === 'crit'
                                 ? 'var(--accent-grenadine)'
@@ -318,7 +329,7 @@ export class McpCopilotComponent {
     { label: 'Gate Advice', tool: 'recommend_sluice_action', args: {} },
     { label: 'Emergency Level', tool: 'evaluate_eap_emergency_level', args: {} },
     { label: 'Seepage & Piping', tool: 'assess_internal_erosion_piping', args: {} },
-    { label: 'Storm Test (60 mm)', tool: 'simulate_what_if_scenario', args: { precip_next_6h_mm: 60, rain_probability_pct: 90, proposed_valve_pct: 60 } },
+    { label: 'Storm Test (60 mm)', tool: 'simulate_what_if_scenario', args: { precip_next_6h_mm: 60, precip_next_24h_mm: 95, rain_probability_pct: 95, proposed_valve_pct: 65 } },
     { label: 'Drawdown Check (75%)', tool: 'check_rapid_drawdown_stability', args: { target_valve_pct: 75, duration_hours: 6 } },
     { label: 'Water Allocation', tool: 'evaluate_drought_water_allocation', args: {} },
   ];

@@ -290,6 +290,7 @@ export class NavbarComponent {
   readonly navItems = [
     { path: '/overview', shortLabel: 'Overview' },
     { path: '/analytics', shortLabel: 'Forecasts' },
+    { path: '/history', shortLabel: 'History' },
     { path: '/operations', shortLabel: 'Operations' },
     { path: '/actions', shortLabel: 'Actions' },
     { path: '/logs', shortLabel: 'Logs' },

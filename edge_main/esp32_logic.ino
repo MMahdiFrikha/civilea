@@ -25,6 +25,53 @@ const float AI_ANOMALY_THRESHOLD = 7.0; // v2.3 calibrated IF depth threshold (n
 const float AI_CHANGE_THRESHOLD  = 0.5; // Transmit if score shifts by 0.5 (Delta)
 const float CRITICAL_MIN_DEPTH   = 4.0; // v2.3 critical flood override (extreme flood depth ~3.28)
 
+// Exact physical prototype ultrasonic calibration (measured 2026-12-23 on tank)
+const float ULTRA_FULL_RAW_CM    = 10.0f; // Hand / water at full tank rim -> 4.0 cm Critical (90% full)
+const float ULTRA_EMPTY_RAW_CM   = 17.15f; // Empty tank floor at rest -> 40.0 cm Safe (0% full)
+
+int readMedianADC(int pin, int samples = 5) {
+    int buf[9];
+    if (samples > 9) samples = 9;
+    for (int i = 0; i < samples; i++) {
+        buf[i] = analogRead(pin);
+        delay(2);
+    }
+    for (int i = 0; i < samples - 1; i++) {
+        for (int j = i + 1; j < samples; j++) {
+            if (buf[j] < buf[i]) { int tmp = buf[i]; buf[i] = buf[j]; buf[j] = tmp; }
+        }
+    }
+    return buf[samples / 2];
+}
+
+float readMedianUltrasonicRawCm(int samples = 5) {
+    float buf[9];
+    int valid = 0;
+    if (samples > 9) samples = 9;
+    for (int i = 0; i < samples; i++) {
+        digitalWrite(PIN_TRIG, LOW);
+        delayMicroseconds(2);
+        digitalWrite(PIN_TRIG, HIGH);
+        delayMicroseconds(10);
+        digitalWrite(PIN_TRIG, LOW);
+        long dur = pulseIn(PIN_ECHO, HIGH, 30000);
+        if (dur > 0) {
+            buf[valid++] = (dur * 0.0343f) / 2.0f;
+        }
+        delay(15);
+    }
+    if (valid == 0) return -1.0f;
+    for (int i = 0; i < valid - 1; i++) {
+        for (int j = i + 1; j < valid; j++) {
+            if (buf[j] < buf[i]) { float tmp = buf[i]; buf[i] = buf[j]; buf[j] = tmp; }
+        }
+    }
+    return buf[valid / 2];
+}
+
+float lastRawDistanceCm = -1.0f;
+int   lastRawSoilADC    = 0;
+
 const unsigned long HEARTBEAT_INTERVAL = 30000UL; // 30 seconds (Normal)
 const unsigned long DANGER_INTERVAL    = 5000UL;  // 5 seconds burst (Danger / Overflow)
 unsigned long last_transmission_time = 0;
@@ -81,12 +128,12 @@ const char* AE_SENSOR_NAMES[AE_FEATURES] = { "TDS", "Flow", "Distance", "Rain", 
 void printSensorDiagnostics(float distCm, float flowRate, int rain, int soil, float tdsV, float aiScore, int level) {
     Serial.println(F("\n================ [ESP32 PRE-SEND DIAGNOSTICS] ================"));
     Serial.printf("Station ID        : %u\n", myData.station_id);
-    Serial.printf("Distance (Scaled) : %.2f cm %s\n", 
-                  distCm, 
+    Serial.printf("Distance (Scaled) : %.2f cm (Raw=%.2f cm) %s\n", 
+                  distCm, lastRawDistanceCm,
                   (distCm < 0) ? "[ECHO TIMEOUT]" : (distCm > 40.0) ? "[OUT OF MODEL 40CM RANGE]" : "[IN RANGE]");
     Serial.printf("Flow Rate         : %.3f L/min\n", flowRate);
-    Serial.printf("Rain (Raw ADC)    : %d %s\n", rain, (rain < 500) ? "[Dry]" : "[Wet / Active]");
-    Serial.printf("Soil (Calibrated) : %d %s\n", soil, (soil > 3000) ? "[Air / Dry]" : "[Moist / Water]");
+    Serial.printf("Rain (Raw ADC)    : %d %s\n", rain, (rain < 200) ? "[Dry]" : "[Wet / Active]");
+    Serial.printf("Soil (Calibrated) : %d (RawADC=%d) %s\n", soil, lastRawSoilADC, (soil > 3000) ? "[Air / Dry]" : "[Moist / Water]");
     Serial.printf("TDS Voltage       : %.3f V\n", tdsV);
     Serial.printf("Float Switch      : %s\n", (level == HIGH) ? "HIGH (ALERT)" : "LOW");
     Serial.printf("Isolation Forest  : %.2f %s\n", aiScore, (aiScore < AI_ANOMALY_THRESHOLD) ? "[ANOMALY]" : "[NORMAL]");
@@ -224,7 +271,8 @@ void setup() {
     pinMode(PIN_RAIN, INPUT);
     pinMode(PIN_SOIL, INPUT);
     pinMode(PIN_TDS, INPUT);
-    analogReadResolution(12); 
+    analogReadResolution(12);
+    analogSetPinAttenuation(PIN_TDS, ADC_11db);
     
     pinMode(PIN_LEVEL, INPUT_PULLDOWN); 
     pinMode(PIN_TRIG, OUTPUT);
@@ -246,35 +294,31 @@ void setup() {
 void loop() {
     if ((millis() - oldTime) > 1000) { 
         
-        // 1. FLOW SENSOR
+        // 1. FLOW SENSOR (clamped <= 650 L/min to prevent uint16_t * 100 wrap-around)
         detachInterrupt(digitalPinToInterrupt(PIN_FLOW));
         unsigned long timeElapsed = millis() - oldTime;
         flowRate_L_min = ((1000.0 / timeElapsed) * pulseCount) / 0.015;
+        if (flowRate_L_min > 650.0f) flowRate_L_min = 650.0f;
         pulseCount = 0;
         attachInterrupt(digitalPinToInterrupt(PIN_FLOW), pulseCounter, FALLING);
 
-        // 2. SENSORS
-        // Confirmed by Autoencoder Carte d'erreur: master dataset uses 0=dry, rising when wet (matches red rain strip!)
-        int rawRain = analogRead(PIN_RAIN);
-        int rawSoilADC = analogRead(PIN_SOIL);
-        // Calibrate capacitive soil probe (~2650 dry -> 4050 training baseline, ~1000 wet -> 2250)
-        int rawSoil = constrain(map(rawSoilADC, 1000, 2650, 2250, 4050), 0, 4095);
-        int rawTDS  = analogRead(PIN_TDS);
+        // 2. SENSORS (5-sample median filtered for spike immunity)
+        int rawRain = readMedianADC(PIN_RAIN, 5);
+        lastRawSoilADC = readMedianADC(PIN_SOIL, 5);
+        // Clamp input BEFORE map() so dry air never overshoots 4050
+        int clampedSoilADC = constrain(lastRawSoilADC, 1000, 2650);
+        int rawSoil = map(clampedSoilADC, 1000, 2650, 2250, 4050);
+        int rawTDS  = readMedianADC(PIN_TDS, 5);
         float tdsVoltage = rawTDS * (3.3 / 4095.0); 
         int levelState = digitalRead(PIN_LEVEL);
 
-        // 3. ULTRASONIC SENSOR (Exact prototype geometry: 19cm empty -> 40cm safe, 8cm full -> 4cm critical)
-        digitalWrite(PIN_TRIG, LOW);
-        delayMicroseconds(2);
-        digitalWrite(PIN_TRIG, HIGH);
-        delayMicroseconds(10);
-        digitalWrite(PIN_TRIG, LOW);
-        long duration = pulseIn(PIN_ECHO, HIGH, 30000); 
-        float rawDistanceCm = (duration == 0) ? -1.0 : (duration * 0.0343 / 2.0);
+        // 3. ULTRASONIC SENSOR (5-ping median filter + measured prototype geometry: 17.15cm empty -> 40cm, 10.0cm full -> 4cm)
+        float rawDistanceCm = readMedianUltrasonicRawCm(5);
+        lastRawDistanceCm = rawDistanceCm;
         float distanceCm = -1.0;
         if (rawDistanceCm >= 0) {
-            distanceCm = 4.0 + ((rawDistanceCm - 8.0) / (19.0 - 8.0)) * (40.0 - 4.0);
-            distanceCm = constrain(distanceCm, 0.0, 40.0);
+            distanceCm = 4.0f + ((rawDistanceCm - ULTRA_FULL_RAW_CM) / (ULTRA_EMPTY_RAW_CM - ULTRA_FULL_RAW_CM)) * (40.0f - 4.0f);
+            distanceCm = constrain(distanceCm, 0.0f, 40.0f);
         }
 
         // 4. DUAL EDGE AI INFERENCE: 5D Isolation Forest + 10x5 Windowed Autoencoder

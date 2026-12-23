@@ -18,11 +18,19 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
       <!-- Calm Page Header -->
       <div class="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style="border-color: var(--border-subtle);">
         <div>
-          <h1 class="text-xl font-bold tracking-tight" style="color: var(--text-primary);">
-            24-Hour Water Level Forecast
-          </h1>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-xl font-bold tracking-tight" style="color: var(--text-primary);">
+              Water Level Forecast — {{ dam.forecast().horizonLabel }}
+            </h1>
+            <span
+              class="rounded-full border px-2.5 py-0.5 text-[11px] font-medium tabular-nums"
+              style="background-color: var(--bg-surface-alt); border-color: var(--border-subtle); color: var(--text-muted);"
+            >
+              {{ dam.forecast().cadenceBadge }}
+            </span>
+          </div>
           <p class="mt-0.5 text-xs" style="color: var(--text-muted);">
-            Test storm scenarios without affecting live station records.
+            Test storm scenarios without affecting live station records. Uniform time buckets prevent anomaly bursts from skewing the horizon axis.
           </p>
         </div>
         <span class="civ-badge" [appRiskBadge]="dam.telemetry().fogClass">
@@ -142,8 +150,17 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
 
       <!-- Primary Dual-Curve Clearance Chart -->
       <div class="civ-panel p-4">
+        @if (dam.forecast().blockedByFault) {
+          <div
+            class="mb-3 rounded-md border-l-4 px-3 py-2 text-xs"
+            style="background-color: var(--accent-grenadine-soft); border-color: var(--accent-grenadine); color: var(--text-primary);"
+          >
+            <strong style="color: var(--accent-grenadine);">Forecast Paused:</strong>
+            {{ dam.faultPauseReason() }}
+          </div>
+        }
         <app-forecast-chart
-          [title]="'Crest Water Clearance (' + dam.forecast().horizonSteps + '-Hour Outlook · cm)'"
+          [title]="'Crest Water Clearance (' + dam.forecast().horizonLabel + ' · cm)'"
           [steps]="dam.forecast().steps"
           [values]="dam.forecast().distanceCm"
           [secondaryValues]="dam.forecast().fusedDistanceCm"

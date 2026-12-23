@@ -313,6 +313,15 @@ export class McpService {
     ]);
   }
 
+  private humanizeCode(code: unknown, fallback = '--'): string {
+    if (code == null || code === '') return fallback;
+    return String(code)
+      .replace(/^ONAGRI_/i, '')
+      .replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
   private formatToolOutput(
     toolName: string,
     d: any,
@@ -327,90 +336,213 @@ export class McpService {
     }
 
     switch (toolName) {
-      case 'recommend_sluice_action':
+      case 'recommend_sluice_action': {
+        const ramp: any[] = Array.isArray(d.ramping_schedule) ? d.ramping_schedule : [];
+        const rampLine =
+          ramp.length > 1
+            ? `USACE Gate Ramp: ${ramp.map((s) => `${s.valve_pct}% (+${s.time_offset_min} min)`).join(' → ')}`
+            : '';
         return {
           text: d.rationale ?? 'Executive sluice recommendation computed.',
           summaryRows: [
-            { label: 'Recommended Valve', value: `${d.recommended_valve_pct ?? '--'}%`, tone: (d.recommended_valve_pct ?? 0) >= 60 ? 'crit' : 'ok' },
-            { label: 'Urgency', value: String(d.urgency ?? '--'), tone: d.eap_level >= 2 ? 'crit' : d.eap_level === 1 ? 'warn' : 'ok' },
-            { label: 'EAP Level', value: `Level ${d.eap_level ?? 0}`, tone: d.eap_level >= 2 ? 'crit' : d.eap_level === 1 ? 'warn' : 'ok' },
-            { label: 'Piping Risk', value: String(d.piping_risk_level ?? 'LOW') },
-            { label: 'Rule Curve', value: String(d.rule_curve_status ?? '--') },
+            { label: 'Recommended Gate', value: `${d.recommended_valve_pct ?? '--'}%`, tone: (d.recommended_valve_pct ?? 0) >= 60 ? 'crit' : 'ok' },
+            { label: 'Priority', value: this.humanizeCode(d.urgency), tone: d.eap_level >= 2 ? 'crit' : d.eap_level === 1 ? 'warn' : 'ok' },
+            { label: 'Alert Level', value: `EAP Level ${d.eap_level ?? 0}`, tone: d.eap_level >= 2 ? 'crit' : d.eap_level === 1 ? 'warn' : 'ok' },
+            { label: 'Seepage Risk', value: this.humanizeCode(d.piping_risk_level, 'Low') },
+            { label: 'Rule Curve', value: this.humanizeCode(d.rule_curve_status) },
           ],
           highlights: [
-            d.medjerda_cascade_directive ? `Medjerda Cascade: ${d.medjerda_cascade_directive}` : '',
+            rampLine,
+            d.medjerda_cascade_directive ? `Medjerda Basin: ${d.medjerda_cascade_directive}` : '',
             Array.isArray(d.mandatory_notifications) && d.mandatory_notifications.length
               ? `Notify: ${d.mandatory_notifications.join(' · ')}`
               : '',
           ].filter(Boolean),
         };
+      }
 
-      case 'assess_internal_erosion_piping':
+      case 'assess_internal_erosion_piping': {
+        const score = Number(d.risk_score_0_100 ?? d.piping_risk_score ?? 0);
+        const level = String(d.piping_risk_level ?? 'LOW');
+        const indicators: string[] = Array.isArray(d.triggered_indicators)
+          ? d.triggered_indicators
+          : Array.isArray(d.indicators_triggered)
+            ? d.indicators_triggered
+            : [];
+        const mechanisms: string[] = Array.isArray(d.suspected_mechanisms)
+          ? d.suspected_mechanisms.filter((m: string) => m && m !== 'None detected')
+          : [];
+        const checklist: string[] = score >= 15 && Array.isArray(d.field_inspection_checklist)
+          ? d.field_inspection_checklist.slice(0, 2)
+          : [];
         return {
-          text: d.recommendation ?? 'ICOLD Bulletin 164 piping & internal erosion evaluation complete.',
+          text:
+            d.recommendation ??
+            `ICOLD Bulletin 164 Embankment Seepage Audit: ${this.humanizeCode(level)} risk (${score}/100) at ${d.reservoir_fill_pct ?? '--'}% reservoir fill.`,
           summaryRows: [
-            { label: 'Risk Level', value: String(d.piping_risk_level ?? '--'), tone: d.piping_risk_score >= 55 ? 'crit' : d.piping_risk_score >= 25 ? 'warn' : 'ok' },
-            { label: 'Piping Score', value: `${d.piping_risk_score ?? 0} / 100` },
+            { label: 'Piping Risk', value: this.humanizeCode(level), tone: score >= 65 ? 'crit' : score >= 15 ? 'warn' : 'ok' },
+            { label: 'Risk Index', value: `${score} / 100`, tone: score >= 65 ? 'crit' : score >= 15 ? 'warn' : 'ok' },
             { label: 'Soil Saturation', value: `${d.soil_saturation_pct ?? '--'}%` },
-            { label: 'TDS Proxy', value: `${d.tds_voltage ?? '--'} V` },
+            { label: 'TDS / Fines Proxy', value: `${d.tds_voltage ?? '--'} V` },
           ],
-          highlights: [...(d.indicators_triggered ?? []), ...(d.suspected_mechanisms ?? [])],
-        };
-
-      case 'evaluate_eap_emergency_level':
-        return {
-          text: `${d.eap_label ?? 'EAP Evaluated'} — ${d.medjerda_cascade_directive ?? ''}`,
-          summaryRows: [
-            { label: 'EAP Level', value: `Level ${d.eap_level ?? 0}`, tone: d.eap_level >= 2 ? 'crit' : d.eap_level === 1 ? 'warn' : 'ok' },
-            { label: 'Fused Min Clearance', value: `${d.weather_fused_min_clearance_cm ?? '--'} cm` },
-            { label: 'Fused Breach Step', value: String(d.weather_fused_breach_step ?? 'None') },
-            { label: 'Piping Risk', value: String(d.piping_risk_level ?? 'LOW') },
+          highlights: [
+            ...indicators,
+            ...mechanisms.map((m) => `Suspected Mechanism: ${m}`),
+            ...checklist.map((c) => `Field Check: ${c}`),
           ],
-          highlights: [...(d.triggers ?? []), ...(d.mandatory_notifications ?? [])],
-        };
-
-      case 'check_rapid_drawdown_stability':
-        return {
-          text: d.engineering_advice ?? 'USACE ER 1110-2-1156 rapid drawdown stability assessed.',
-          summaryRows: [
-            { label: 'Stability', value: String(d.stability_status ?? '--'), tone: d.safe_for_instant_opening ? 'ok' : 'warn' },
-            { label: 'Est. Slope FoS', value: String(d.estimated_upstream_slope_fos ?? '--') },
-            { label: 'Valve Delta', value: `${d.current_valve_pct ?? '--'}% → ${d.target_valve_pct ?? '--'}%` },
-            { label: 'Max Step/Hr', value: `${d.usace_max_step_pct_per_hr ?? 20}% / hr` },
-          ],
-          highlights: Array.isArray(d.ramping_schedule)
-            ? d.ramping_schedule.slice(0, 4).map((s: any) => `Step ${s.step}: ${s.target_valve_pct}% at +${s.at_hour}h (${s.action ?? 'hold'})`)
-            : [],
-        };
-
-      case 'simulate_what_if_scenario': {
-        const dn = d.do_nothing_outcome ?? {};
-        const pr = d.pre_release_outcome ?? {};
-        return {
-          text: d.decision_summary ?? '24-hour rainfall and gate release simulation complete (live operations unchanged).',
-          summaryRows: [
-            { label: 'No-Action Min Clearance', value: `${dn.min_clearance_cm ?? '--'} cm (${dn.breach_step ?? 'Safe'})`, tone: dn.breach_step ? 'crit' : 'ok' },
-            { label: 'Pre-Release Min Clearance', value: `${pr.min_clearance_cm ?? '--'} cm (${pr.breach_step ?? 'Safe'})`, tone: pr.breach_step ? 'warn' : 'ok' },
-            { label: 'Safety Margin Gained', value: `+${d.clearance_gained_cm ?? 0} cm`, tone: 'ok' },
-            { label: 'Simulated Storm', value: `${d.scenario_input?.precip_next_6h_mm ?? '--'} mm / 6h` },
-          ],
-          highlights: d.ramping_advisory ? [String(d.ramping_advisory)] : [],
         };
       }
 
-      case 'evaluate_drought_water_allocation':
+      case 'evaluate_eap_emergency_level': {
+        const reasons: string[] = Array.isArray(d.trigger_reasons)
+          ? d.trigger_reasons
+          : Array.isArray(d.triggers)
+            ? d.triggers
+            : [];
+        const agencies: string[] = Array.isArray(d.mandatory_notifications) ? d.mandatory_notifications : [];
         return {
-          text: `${d.seasonal_regime ?? 'Seasonal Rule Curve'} — ${d.onagri_stress_tier ?? ''}`,
+          text: `${d.eap_label ?? 'Emergency Action Plan Evaluated'} — ${d.medjerda_cascade_directive ?? ''}`,
           summaryRows: [
-            { label: 'Current Storage', value: `${d.current_fill_pct ?? '--'}% (${d.beni_mtir_volume_mm3 ?? '--'}M m³)` },
-            { label: 'Rule Curve Target', value: `${d.target_fill_pct ?? '--'}% (Δ ${d.deviation_from_target_pct ?? 0}%)` },
-            { label: 'ONAGRI Tier', value: String(d.onagri_stress_tier ?? '--'), tone: String(d.onagri_stress_tier).includes('DROUGHT') ? 'crit' : 'ok' },
-            { label: 'Water Quality', value: String(d.water_quality_status ?? '--') },
+            { label: 'EAP Level', value: `Level ${d.eap_level ?? 0}`, tone: d.eap_level >= 2 ? 'crit' : d.eap_level === 1 ? 'warn' : 'ok' },
+            { label: '24h Min Clearance', value: `${d.weather_fused_min_clearance_cm ?? '--'} cm` },
+            { label: 'Projected Breach', value: String(d.weather_fused_breach_step ?? 'None'), tone: d.weather_fused_breach_step ? 'crit' : 'ok' },
+            { label: 'Piping Risk', value: this.humanizeCode(d.piping_risk_level, 'Low') },
           ],
-          highlights: Array.isArray(d.sector_allocations)
-            ? d.sector_allocations.map((s: any) => `${s.sector}: ${s.status} (${s.priority ?? ''})`)
-            : [],
+          highlights: [
+            ...reasons,
+            agencies.length ? `Mandatory Notifications: ${agencies.join(' · ')}` : '',
+          ].filter(Boolean),
         };
+      }
+
+      case 'check_rapid_drawdown_stability': {
+        const status = String(d.stability_status ?? 'SAFE');
+        const fos = Number(d.estimated_upstream_slope_fos ?? 0);
+        const minFos = Number(d.icold_min_fos ?? 1.3);
+        const schedule: any[] = Array.isArray(d.ramping_schedule) ? d.ramping_schedule : [];
+        return {
+          text: d.engineering_advice ?? 'ICOLD rapid drawdown slope stability and USACE gate ramping assessed.',
+          summaryRows: [
+            {
+              label: 'Stability Status',
+              value: this.humanizeCode(status),
+              tone: status === 'SAFE' ? 'ok' : status === 'UNSAFE_RAPID_DRAWDOWN' ? 'crit' : 'warn',
+            },
+            {
+              label: 'Upstream Slope FoS',
+              value: `${d.estimated_upstream_slope_fos ?? '--'} (min ${minFos.toFixed(2)})`,
+              tone: fos >= minFos ? 'ok' : 'crit',
+            },
+            { label: 'Gate Ramp', value: `${d.current_valve_pct ?? '--'}% → ${d.target_valve_pct ?? '--'}%` },
+            {
+              label: 'Beni M\'Tir Drawdown',
+              value: `${d.estimated_beni_mtir_drawdown_m_day ?? '--'} m/day (${d.embankment_saturation_pct ?? '--'}% sat)`,
+            },
+          ],
+          highlights: schedule.slice(0, 5).map((s: any) => {
+            const pct = s.valve_pct ?? s.target_valve_pct ?? '--';
+            const mins = s.time_offset_min ?? (s.at_hour != null ? Number(s.at_hour) * 60 : 0);
+            const note = s.note ?? s.action ?? 'Hold and inspect toe drains';
+            return `Step ${s.step}: Open to ${pct}% at +${mins} min — ${note}`;
+          }),
+        };
+      }
+
+      case 'simulate_what_if_scenario': {
+        const dn = d.strategy_a_do_nothing ?? d.do_nothing_outcome ?? {};
+        const pr = d.strategy_b_pre_release ?? d.pre_release_outcome ?? {};
+        const cmp = d.comparison ?? {};
+        const sw = d.simulated_weather ?? d.scenario_input ?? {};
+        const savedCm = cmp.clearance_saved_cm ?? d.clearance_gained_cm ?? 0;
+        const breachPrevented = Boolean(cmp.breach_prevented);
+        const leadLine = breachPrevented
+          ? 'Pre-release prevents a critical 12 cm crest breach. '
+          : '';
+        return {
+          text: `${leadLine}${cmp.boussalem_peak_shaving_note ?? d.decision_summary ?? '24-hour rainfall and gate release simulation complete (live operations unchanged).'}`,
+          summaryRows: [
+            {
+              label: `Do Nothing (${dn.valve_pct ?? '--'}% gate)`,
+              value: `${dn.min_clearance_cm ?? '--'} cm (${dn.breach_step ? 'Breach ' + dn.breach_step : 'Safe'})`,
+              tone: dn.breach_step ? 'crit' : 'ok',
+            },
+            {
+              label: `Pre-Release (${pr.valve_pct ?? '--'}% gate)`,
+              value: `${pr.min_clearance_cm ?? '--'} cm (${pr.breach_step ? 'Breach ' + pr.breach_step : 'No Breach'})`,
+              tone: pr.breach_step ? 'warn' : 'ok',
+            },
+            {
+              label: 'Safety Margin Gained',
+              value: `+${savedCm} cm`,
+              tone: Number(savedCm) > 0 ? 'ok' : 'neutral',
+            },
+            {
+              label: 'Simulated Storm',
+              value: `${sw.precip_next_6h_mm ?? '--'} mm/6h · ${sw.precip_next_24h_mm ?? '--'} mm/24h`,
+            },
+          ],
+          highlights: [
+            dn.peak_discharge_l_min != null && pr.peak_discharge_l_min != null
+              ? `Peak outflow: ${dn.peak_discharge_l_min} L/min (no action) vs ${pr.peak_discharge_l_min} L/min (pre-release)`
+              : '',
+            cmp.rapid_drawdown_status
+              ? `Gate ramp policy: ${this.humanizeCode(cmp.rapid_drawdown_status)} (${cmp.recommended_ramping_steps ?? 1} USACE steps)`
+              : '',
+            'Stateless drill — live reservoir readings and gate commands remain untouched.',
+          ].filter(Boolean),
+        };
+      }
+
+      case 'evaluate_drought_water_allocation': {
+        const tier = String(d.onagri_stress_tier ?? '');
+        const dev = Number(d.deviation_from_rule_curve_pct ?? d.deviation_from_target_pct ?? 0);
+        const devSign = dev > 0 ? '+' : '';
+        const plan = d.priority_allocation_plan && typeof d.priority_allocation_plan === 'object' ? d.priority_allocation_plan : null;
+        const sectorLabels: Record<string, string> = {
+          potable_water_tunis_jendouba: 'Potable Water (Tunis / Jendouba)',
+          environmental_flow_oued_ellil: 'Oued Ellil Environmental Flow',
+          lower_medjerda_irrigation: 'Lower Medjerda Irrigation',
+          fernana_hydropower: 'Fernana Hydropower',
+        };
+        const planLines = plan
+          ? Object.entries(plan).map(([k, v]) => `${sectorLabels[k] ?? this.humanizeCode(k)}: ${v}`)
+          : Array.isArray(d.sector_allocations)
+            ? d.sector_allocations.map((s: any) => `${s.sector}: ${s.status} (${s.priority ?? ''})`)
+            : [];
+        const tierTone: 'ok' | 'warn' | 'crit' =
+          tier.includes('SEVERE') || tier.includes('DROUGHT')
+            ? 'crit'
+            : tier.includes('WATCH') || tier.includes('SURPLUS')
+              ? 'warn'
+              : 'ok';
+        const wq = String(d.tds_water_quality ?? d.water_quality_status ?? '');
+        const wqTone: 'ok' | 'warn' | 'crit' = wq.includes('HIGH') ? 'crit' : wq.includes('MOD') ? 'warn' : 'ok';
+        return {
+          text: `${d.seasonal_regime ?? 'Seasonal Rule Curve'} (Month ${d.month ?? '--'}) — ONAGRI ${this.humanizeCode(tier)}.`,
+          summaryRows: [
+            {
+              label: 'Current Storage',
+              value: `${d.current_fill_pct ?? '--'}% (${d.equivalent_volume_mm3 ?? d.beni_mtir_volume_mm3 ?? '--'} / ${d.capacity_mm3 ?? 73}M m³)`,
+            },
+            {
+              label: 'Rule Curve Target',
+              value: `${d.rule_curve_target_pct ?? d.target_fill_pct ?? '--'}% (${devSign}${dev}%)`,
+              tone: dev < -10 ? 'warn' : 'ok',
+            },
+            {
+              label: 'ONAGRI Status',
+              value: this.humanizeCode(tier),
+              tone: tierTone,
+            },
+            {
+              label: 'Water Quality (TDS)',
+              value: this.humanizeCode(wq),
+              tone: wqTone,
+            },
+          ],
+          highlights: planLines,
+        };
+      }
 
       case 'get_beni_mtir_weather':
         return {
@@ -425,7 +557,7 @@ export class McpService {
         };
 
       case 'get_sensor_health': {
-        const sensors: any[] = d.sensors ?? [];
+        const sensors: any[] = Array.isArray(d) ? d : (d.sensors ?? []);
         return {
           text: `All ${sensors.length} dam monitoring instruments checked and calibrated.`,
           summaryRows: sensors.slice(0, 6).map((s) => ({

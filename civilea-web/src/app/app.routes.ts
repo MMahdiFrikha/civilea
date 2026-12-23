@@ -16,6 +16,12 @@ export const routes: Routes = [
     title: 'CIVILEA · Forecasts',
   },
   {
+    path: 'history',
+    loadComponent: () =>
+      import('./features/history/history-page.component').then((m) => m.HistoryPageComponent),
+    title: 'CIVILEA · Historical Dam Analytics',
+  },
+  {
     path: 'operations',
     loadComponent: () =>
       import('./features/operations/operations-page.component').then((m) => m.OperationsPageComponent),

@@ -69,16 +69,15 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
         </div>
 
         <div class="border-r px-4 py-3" style="border-color: var(--border-subtle);">
-          <div class="text-[11px] font-medium" style="color: var(--text-muted);">24h Rainfall</div>
+          <div class="text-[11px] font-medium" style="color: var(--text-muted);">On-Site Rainfall</div>
           <div
             class="mt-1 text-lg font-bold tabular-nums"
-            [style.color]="dam.weather().isOverride ? 'var(--accent-grenadine)' : 'var(--text-primary)'"
+            [style.color]="dam.telemetry().rainRaw >= 1100 ? 'var(--accent-grenadine)' : dam.telemetry().rainRaw >= 200 ? 'var(--accent-amber)' : 'var(--text-primary)'"
           >
-            {{ dam.weather().precipNext24hMm }}
-            <span class="text-xs font-normal" style="color: var(--text-muted);">mm</span>
+            {{ dam.rainStatusLabel() }}
           </div>
-          <div class="mt-0.5 text-[11px]" style="color: var(--text-muted);">
-            {{ dam.weather().isOverride ? 'Simulated storm' : dam.weather().temperatureC + '°C · ' + dam.weather().rainProbability24hPct + '%' }}
+          <div class="mt-0.5 text-[11px] tabular-nums" style="color: var(--text-muted);">
+            {{ dam.rainIntensityPct() }}% wet · {{ dam.telemetry().rainRaw }} ADC
           </div>
         </div>
 
@@ -101,10 +100,17 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
         <!-- Crest Clearance Forecast Card -->
         <div class="civ-panel p-4 lg:col-span-8">
           <div class="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3" style="border-color: var(--border-subtle);">
-            <div>
+            <div class="flex flex-wrap items-center gap-2">
               <h2 class="text-sm font-semibold" style="color: var(--text-primary);">
-                Crest Clearance Forecast — Next {{ dam.forecast().horizonSteps }} Hours
+                Crest Clearance Forecast — {{ dam.forecast().horizonLabel }}
               </h2>
+              <span
+                class="rounded-full border px-2 py-0.5 text-[10.5px] font-medium tabular-nums"
+                style="background-color: var(--bg-surface-alt); border-color: var(--border-subtle); color: var(--text-muted);"
+                title="Uniform time-bucketed forecast cadence — decouples rapid anomaly bursts from fixed-interval predictions"
+              >
+                {{ dam.forecast().cadenceBadge }}
+              </span>
             </div>
             <div class="flex items-center gap-3">
               <button
@@ -153,7 +159,7 @@ import { FogClassLabelPipe } from '../../shared/pipes/fog-class-label.pipe';
               style="background-color: var(--accent-grenadine-soft); border-color: var(--accent-grenadine); color: var(--text-primary);"
             >
               <strong style="color: var(--accent-grenadine);">Forecast Paused:</strong>
-              Water level sensor needs inspection. Physical overflow switch remains active.
+              {{ dam.faultPauseReason() }}
             </div>
           }
 

@@ -51,6 +51,9 @@ export interface ConfidenceZone {
 
 export interface ForecastHorizon {
   horizonSteps: number;
+  stepIntervalSec: number;
+  horizonLabel: string;
+  cadenceBadge: string;
   steps: string[];
   /** Pure untouched Cloud v3.2 ML predictions */
   distanceCm: number[];
@@ -266,4 +269,71 @@ export interface McpChatEntry {
   highlights?: string[];
   rawJson?: string;
   isError?: boolean;
+}
+
+export interface HistoricalTelemetryRecord {
+  telemetry_id: number;
+  recorded_at: string;
+  fog_class_id: FogClass;
+  distance_cm: number;
+  fill_pct: number | null;
+  volume_mm3: number | null;
+  flow_rate_l_min: number;
+  rain_raw: number;
+  soil_raw: number;
+  soil_saturation_pct: number;
+  tds_voltage: number;
+  edge_ai_score: number;
+  overflow_alert: boolean;
+  ai_anomaly_alert: boolean;
+  valve_opening_pct: number;
+}
+
+export interface DistributionSlice {
+  key: string;
+  label: string;
+  count: number;
+  pct: number;
+  color: string;
+}
+
+export interface ExpertDamVerdict {
+  status: 'OPTIMAL' | 'WATCH' | 'STRESSED' | 'CRITICAL';
+  headline: string;
+  findings: string[];
+  recommendations: string[];
+}
+
+export interface HistoricalAnalyticsResponse {
+  station_id: string;
+  range: 'all' | '24h' | '7d' | '30d';
+  db_connected: boolean;
+  total_records: number;
+  all_records_total: number;
+  first_recorded_at: string | null;
+  last_recorded_at: string | null;
+  span_hours: number;
+  actions_count: number;
+  alerts_count: number;
+  clean_rate_pct: number;
+  class_distribution: { class_id: number; label: string; count: number; pct: number }[];
+  storage_distribution: { regime: string; label: string; count: number; pct: number }[];
+  rainfall_distribution: { regime: string; label: string; count: number; pct: number }[];
+  metrics_summary: {
+    min_clearance_cm?: number;
+    avg_clearance_cm?: number;
+    max_clearance_cm?: number;
+    avg_fill_pct?: number;
+    avg_volume_mm3?: number;
+    peak_flow_l_min?: number;
+    avg_flow_l_min?: number;
+    avg_soil_saturation_pct?: number;
+    avg_tds_voltage?: number;
+    potable_tds_pct?: number;
+    critical_breach_count?: number;
+    watch_zone_count?: number;
+    anomaly_flag_count?: number;
+  };
+  expert_verdict: ExpertDamVerdict;
+  records: HistoricalTelemetryRecord[];
 }
