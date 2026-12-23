@@ -24,6 +24,10 @@ const uint8_t NODE_STATION_ID    = 0;   // Always 0 (single-station setup)
 const float AI_ANOMALY_THRESHOLD = 7.0; // v2.3 calibrated IF depth threshold (normal median=7.87)
 const float AI_CHANGE_THRESHOLD  = 0.5; // Transmit if score shifts by 0.5 (Delta)
 const float CRITICAL_MIN_DEPTH   = 4.0; // v2.3 critical flood override (extreme flood depth ~3.28)
+// Buzzer hysteresis & debounce so normal resting ADC jitter (6.94 <-> 7.01) NEVER chirps
+const float BUZZER_ANOMALY_ON    = 5.5; // Severe anomaly onset threshold for single chirp
+const float BUZZER_ANOMALY_OFF   = 6.2; // Must recover cleanly above 6.2 before re-arming chirp
+const int   BUZZER_CONFIRM_TICKS = 3;   // Require 3 consecutive abnormal seconds before chirping
 
 // Exact physical prototype ultrasonic calibration (measured 2026-12-23 on tank)
 const float ULTRA_FULL_RAW_CM    = 10.0f; // Hand / water at full tank rim -> 4.0 cm Critical (90% full)
@@ -78,6 +82,8 @@ unsigned long last_transmission_time = 0;
 float last_sent_score = 100.0; // Artificially high to guarantee first send
 int last_level_state = LOW;
 bool last_anomaly_state = false;
+bool buzzer_anomaly_latched = false;
+int  buzzer_abnormal_streak = 0;
 
 // ==========================================
 // PAYLOAD OPTIMIZATION (14 Bytes)
@@ -349,13 +355,27 @@ void loop() {
 
         last_loop_time_ms = millis() - oldTime;
         bool is_anomaly = (ai_score < AI_ANOMALY_THRESHOLD) || ae_anomaly;
-        bool in_danger_mode = (levelState == HIGH || ai_score <= CRITICAL_MIN_DEPTH);
+        bool critical_water = (distanceCm >= 0.0f && distanceCm <= 12.0f);
+        bool in_danger_mode = (levelState == HIGH || ai_score <= CRITICAL_MIN_DEPTH || critical_water);
 
-        // 5. BUZZER CONTROL (Continuous pulse ONLY on critical danger/overflow; single short beep on anomaly onset)
-        if (levelState == HIGH || in_danger_mode) {
+        // Debounced severe anomaly latch with hysteresis (never triggers on resting 6.94 <-> 7.01 noise)
+        bool severe_now = (ai_score < BUZZER_ANOMALY_ON) || (ae_anomaly && ai_score < BUZZER_ANOMALY_OFF);
+        if (severe_now) {
+            if (buzzer_abnormal_streak < BUZZER_CONFIRM_TICKS) buzzer_abnormal_streak++;
+        } else if (ai_score >= BUZZER_ANOMALY_OFF && !ae_anomaly) {
+            buzzer_abnormal_streak = 0;
+            buzzer_anomaly_latched = false;
+        }
+
+        // 5. BUZZER CONTROL:
+        //    - Continuous pulse ONLY on critical danger / overflow / <=12 cm crest breach
+        //    - Single short beep ONLY once a sustained (>=3s) severe anomaly begins (hysteresis-latched)
+        //    - 100% SILENT during calm heartbeats, delta sends, and minor resting jitter
+        if (in_danger_mode) {
             tone(PIN_BUZZER, 220, 400);
-        } else if (is_anomaly && !last_anomaly_state) {
+        } else if (buzzer_abnormal_streak >= BUZZER_CONFIRM_TICKS && !buzzer_anomaly_latched) {
             tone(PIN_BUZZER, 180, 150);
+            buzzer_anomaly_latched = true;
         } else {
             noTone(PIN_BUZZER);
         }

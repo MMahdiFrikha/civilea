@@ -247,6 +247,9 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud
             )
 
             flat_252 = [val for step in padded_36 for val in step]
+            # Option A (Flow-Synced Gate): 0% Closed when outflow <= 0.1 L/min, proportional to YF-S201 discharge otherwise
+            flow_now = float(record["flow_rate_l_min"])
+            est_valve_pct = 0 if flow_now <= 0.1 else int(min(100, max(5, round((flow_now / 120.0) * 100.0))))
             render_payload = {
                 "sequence": flat_252,
                 "layer2_risk": prediction,
@@ -254,6 +257,7 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud
                 "edge_ai_score": float(record["edge_ai_score"]),
                 "overflow_alert": overflow_flag,
                 "ai_anomaly_alert": anomaly_flag,
+                "valve_opening_pct": est_valve_pct,
                 "step_interval_sec": FORECAST_BUCKET_SEC,
             }
             try:
@@ -280,6 +284,8 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud
                 0.0 if is_dist_timeout else max(0.0, 40.0 - float(record["distance_cm"])),
                 float(sum(recent_rain_buffer)) if recent_rain_buffer else float(max(0.0, record["rain_raw"])),
             ]
+            flow_now = float(record["flow_rate_l_min"])
+            est_valve_pct = 0 if flow_now <= 0.1 else int(min(100, max(5, round((flow_now / 120.0) * 100.0))))
             fault_payload = {
                 "sequence": fault_vec_7 * 36,
                 "layer2_risk": 3,
@@ -287,6 +293,7 @@ def process_payload(raw_bytes: bytes, station_eui: str, model, nn_runtime, cloud
                 "edge_ai_score": float(record["edge_ai_score"]),
                 "overflow_alert": overflow_flag,
                 "ai_anomaly_alert": anomaly_flag,
+                "valve_opening_pct": est_valve_pct,
             }
             try:
                 t_render = time.perf_counter()

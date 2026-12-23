@@ -152,7 +152,7 @@ export class DamStateService {
   readonly replayIndex = signal(0);
   readonly isReplaying = signal(false);
   readonly faultInjected = signal(false);
-  readonly valveOpeningPct = signal(25);
+  readonly valveOpeningPct = signal(0);
   readonly selectedSensorId = signal<string | null>(null);
   readonly actionHistory = signal<PersistedOperatorAction[]>([]);
   readonly isDispatchingAction = signal(false);
